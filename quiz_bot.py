@@ -16,7 +16,6 @@ from typing import List, Dict, Optional
 from datetime import datetime
 
 from PIL import Image
-import PyPDF2
 import aiofiles
 
 from telegram import (
@@ -45,13 +44,13 @@ def h(value) -> str:
 
 # ─── Conversation States ────────────────────────────────────────────
 (
-    AWAIT_AI_PROMPT, AWAIT_PDF_FILE, AWAIT_IMAGE_QUIZ_QUESTION,
+    AWAIT_AI_PROMPT, AWAIT_AI_OPTIONS, AWAIT_IMAGE_QUIZ_QUESTION,
     AWAIT_IMAGE_QUIZ_OPTIONS, AWAIT_IMAGE_QUIZ_ANSWER,
     AWAIT_QUIZ_CATEGORY, AWAIT_ADMIN_PASSWORD, AWAIT_ADMIN_ACTION,
     AWAIT_ADMIN_CREDIT_USER, AWAIT_ADMIN_CREDIT_AMOUNT,
     AWAIT_ADMIN_CONFIG_FIELD, AWAIT_ADMIN_CONFIG_VALUE,
-    AWAIT_IMAGE_CORRECT_ANSWER
-) = range(13)
+    AWAIT_IMAGE_CORRECT_ANSWER, AWAIT_AI_PASTE
+) = range(14)
 
 # ─── Temporary storage for in-progress creations ───────────────────
 user_sessions: Dict[int, dict] = {}
@@ -73,21 +72,6 @@ async def compress_image(image_bytes: bytes) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=IMAGE_QUALITY, optimize=True)
     return buf.getvalue()
-
-
-async def extract_text_from_pdf(file_bytes: bytes) -> str:
-    """Extract text from a PDF buffer asynchronously."""
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, _extract_pdf_text, file_bytes)
-
-
-def _extract_pdf_text(file_bytes: bytes) -> str:
-    """Synchronous PDF extraction."""
-    reader = PyPDF2.PdfReader(io.BytesIO(file_bytes))
-    text = ""
-    for page in reader.pages:
-        text += page.extract_text() + "\n"
-    return text
 
 
 def parse_quiz_from_text(text: str) -> Optional[List[Dict]]:
@@ -206,7 +190,7 @@ async def build_help_text() -> str:
 
 *📝 Creating Quizzes*
 1. `/create` - Start quiz creation wizard
-2. Choose method: AI prompt, PDF upload, or Image quiz
+2. Choose method: AI Prompt Builder or Image quiz
 3. Select category: {', '.join(CATEGORIES)}
 4. Each quiz costs {CREDIT_COST_PER_QUIZ} credit(s)
 
@@ -375,6 +359,52 @@ async def global_leaderboard(update: Update, context: ContextTypes.DEFAULT_TYPE)
 #  /CREATE - QUIZ CREATION WIZARD
 # ═══════════════════════════════════════════════════════════════════
 
+AI_BATCH_SIZE = 10
+AI_MAX_QUESTIONS = 200
+AI_COUNTS = [10, 20, 30, 50, 100]
+AI_LANGS = {
+    "en": "English",
+    "hi": "Hindi (Devanagari script)",
+    "hg": "Hinglish (Hindi written in Roman letters)",
+}
+
+
+def build_ai_prompt(topic: str, count: int, lang_label: str) -> str:
+    """Ready-to-copy prompt in the bot's Q/A/Answer format, sent in batches."""
+    batch = min(AI_BATCH_SIZE, count)
+    return (
+        f'You are an expert quiz setter.\n'
+        f'Create {count} multiple-choice questions on the topic: "{topic}"\n'
+        f'Language of questions and options: {lang_label}\n\n'
+        f'Rules:\n'
+        f'- In this reply, give ONLY the first {batch} questions, then stop and wait.\n'
+        f'- When I type "next", give the next {batch} questions in the same format, '
+        f'without repeating any earlier question.\n'
+        f'- Keep going until {count} questions are given in total.\n'
+        f'- Every question must have exactly 4 options (A, B, C, D) and exactly one correct answer.\n'
+        f'- Use EXACTLY this format, with no extra text, no numbering, no markdown:\n\n'
+        f'Q: question text\n'
+        f'A) option A\n'
+        f'B) option B\n'
+        f'C) option C\n'
+        f'D) option D\n'
+        f'Answer: A\n\n'
+        f'- Leave one blank line between questions.'
+    )
+
+
+def _ai_session(user_id: int) -> dict:
+    return user_sessions.setdefault(user_id, {})
+
+
+def _ai_status_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Done - category chunein", callback_data="aidone")],
+        [InlineKeyboardButton("🗑 Reset", callback_data="aireset"),
+         InlineKeyboardButton("❌ Cancel", callback_data="aicancel")],
+    ])
+
+
 async def create_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Start the quiz creation wizard."""
     if not await ensure_user(update, context):
@@ -386,28 +416,26 @@ async def create_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             f"❌ You need at least {CREDIT_COST_PER_QUIZ} credit(s).\n"
             f"Contact: {config['owner_contact']}",
-            parse_mode=ParseMode.MARKDOWN
         )
         return ConversationHandler.END
 
     keyboard = [
-        [InlineKeyboardButton("🤖 AI Text Prompt", callback_data="create_ai")],
-        [InlineKeyboardButton("📄 PDF/Document", callback_data="create_pdf")],
+        [InlineKeyboardButton("🧠 AI Prompt Builder", callback_data="create_ai")],
         [InlineKeyboardButton("🖼 Image Quiz", callback_data="create_image")],
-        [InlineKeyboardButton("❌ Cancel", callback_data="create_cancel")]
+        [InlineKeyboardButton("❌ Cancel", callback_data="create_cancel")],
     ]
     await update.message.reply_text(
-        "📝 *How would you like to create a quiz?*\n\n"
-        f"Cost: {CREDIT_COST_PER_QUIZ} credit(s)\n"
-        f"Your balance: {credits} credits",
+        "📝 <b>Quiz kaise banayein?</b>\n\n"
+        f"💳 Cost: {CREDIT_COST_PER_QUIZ} credit\n"
+        f"👛 Balance: <b>{credits}</b> credits",
         reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode=ParseMode.MARKDOWN
+        parse_mode=ParseMode.HTML,
     )
     return AWAIT_AI_PROMPT
 
 
 async def create_method_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle creation method selection."""
+    """Handle creation method selection from the create menu."""
     query = update.callback_query
     await query.answer()
     if query.data == "create_cancel":
@@ -415,126 +443,191 @@ async def create_method_choice(update: Update, context: ContextTypes.DEFAULT_TYP
         return ConversationHandler.END
 
     user_id = query.from_user.id
-    method = query.data
-    user_sessions[user_id] = {"method": method}
-
-    if method == "create_ai":
+    if query.data == "create_ai":
+        user_sessions[user_id] = {"method": "ai", "questions": [], "seen": set()}
         await query.edit_message_text(
-            "✍️ *AI Prompt Method*\n\n"
-            "Send me a prompt describing the quiz you want.\n\n"
-            "Example: *'Create 5 science questions about the solar system'*\n\n"
-            "I'll generate a formatted quiz from your description.\n"
-            "Send /cancel to abort.",
-            parse_mode=ParseMode.MARKDOWN
+            "🧠 <b>AI Prompt Builder</b>\n\n"
+            "Topic type karein.\n"
+            "<i>Example: Indian Constitution, Photosynthesis, Indian Contract Act</i>\n\n"
+            "Cancel karne ke liye /cancel",
+            parse_mode=ParseMode.HTML,
         )
         return AWAIT_AI_PROMPT
 
-    elif method == "create_pdf":
+    if query.data == "create_image":
+        user_sessions[user_id] = {"method": "image"}
         await query.edit_message_text(
-            "📄 *PDF Upload Method*\n\n"
-            "Upload a PDF file containing quiz questions.\n\n"
-            "Format each question like:\n"
-            "```\nQ: Question text?\nA) Option A\nB) Option B\nC) Option C\nD) Option D\nAnswer: A\n```\n\n"
-            "Send /cancel to abort.",
-            parse_mode=ParseMode.MARKDOWN
-        )
-        return AWAIT_PDF_FILE
-
-    elif method == "create_image":
-        await query.edit_message_text(
-            "🖼 *Image Quiz Method*\n\n"
-            "Send me the *image* containing your question first.\n"
-            "Then I'll ask for the 4 options and correct answer.",
-            parse_mode=ParseMode.MARKDOWN
+            "🖼 <b>Image Quiz</b>\n\n"
+            "Pehle wo <b>image</b> bhejein jisme question hai.\n"
+            "Phir 4 options aur correct answer poochunga.",
+            parse_mode=ParseMode.HTML,
         )
         return AWAIT_IMAGE_QUIZ_QUESTION
 
     return AWAIT_AI_PROMPT
 
 
-async def handle_ai_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Receive AI prompt text and generate quiz."""
+async def handle_ai_topic(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Step 1: receive topic, then ask how many questions."""
     if not await ensure_user(update, context):
         return ConversationHandler.END
     user_id = update.effective_user.id
-    prompt = update.message.text
+    topic = " ".join(update.message.text.split())
+    if len(topic) < 3 or len(topic) > 200:
+        await update.message.reply_text("Topic 3 se 200 characters ke beech hona chahiye. Phir se likhein.")
+        return AWAIT_AI_PROMPT
+
+    session = _ai_session(user_id)
+    session.update({"method": "ai", "topic": topic, "questions": [], "seen": set()})
+
+    keyboard = [
+        [InlineKeyboardButton(f"{n} questions", callback_data=f"aicnt_{n}")]
+        for n in AI_COUNTS
+    ]
+    keyboard.append([InlineKeyboardButton("❌ Cancel", callback_data="aicancel")])
+    await update.message.reply_text(
+        f"🎯 Topic: <b>{h(topic)}</b>\n\nKitne questions chahiye?",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode=ParseMode.HTML,
+    )
+    return AWAIT_AI_OPTIONS
+
+
+async def ai_option_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Step 2 + 3: count, then language. Then show the ready prompt."""
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    session = _ai_session(user_id)
+    if query.data == "aicancel":
+        user_sessions.pop(user_id, None)
+        await query.edit_message_text("❌ Quiz creation cancelled.")
+        return ConversationHandler.END
+    if "topic" not in session:
+        await query.edit_message_text("Session khatam ho gaya. /create se dobara shuru karein.")
+        return ConversationHandler.END
+
+    if query.data.startswith("aicnt_"):
+        session["count"] = int(query.data.split("_")[1])
+        keyboard = [
+            [InlineKeyboardButton(label, callback_data=f"ailang_{code}")]
+            for code, label in AI_LANGS.items()
+        ]
+        keyboard.append([InlineKeyboardButton("❌ Cancel", callback_data="aicancel")])
+        await query.edit_message_text(
+            f"🎯 Topic: <b>{h(session['topic'])}</b>\n"
+            f"🔢 Questions: <b>{session['count']}</b>\n\nLanguage chunein:",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode=ParseMode.HTML,
+        )
+        return AWAIT_AI_OPTIONS
+
+    if query.data.startswith("ailang_"):
+        lang_label = AI_LANGS.get(query.data.split("_", 1)[1], "English")
+        prompt = build_ai_prompt(session["topic"], session["count"], lang_label)
+        session["lang_label"] = lang_label
+        await query.edit_message_text(
+            f"✅ <b>Prompt ready</b>\n"
+            f"Neeche wala prompt copy karke apne AI (ChatGPT, Gemini, Claude...) mein bhejein.\n\n"
+            f"<pre>{h(prompt)}</pre>\n"
+            f"📥 AI ka jawab yahan paste karein.\n"
+            f"Agar AI limit par ruk jaye, to AI ko <b>next</b> likhein aur wo batch yahan paste karein.\n\n"
+            f"Jab target poora ho ya aur nahi chahiye, <b>Done</b> dabayein.",
+            parse_mode=ParseMode.HTML,
+        )
+        return AWAIT_AI_PASTE
+
+    return AWAIT_AI_OPTIONS
+
+
+async def ai_paste_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Step 4: parse a pasted batch, add to session, keep collecting until Done."""
+    user_id = update.effective_user.id
+    session = _ai_session(user_id)
+    if "topic" not in session:
+        await update.message.reply_text("Session khatam ho gaya. /create se dobara shuru karein.")
+        return ConversationHandler.END
+
+    parsed = parse_quiz_from_text(update.message.text or "")
+    if not parsed:
+        await update.message.reply_text(
+            "❌ Ye format samajh nahi aaya. AI ka jawab is format mein hona chahiye:\n\n"
+            "<pre>Q: question text\nA) option\nB) option\nC) option\nD) option\nAnswer: A</pre>\n"
+            "Ek question ke baad ek blank line honi chahiye.",
+            parse_mode=ParseMode.HTML,
+        )
+        return AWAIT_AI_PASTE
+
+    questions = session["questions"]
+    seen = session["seen"]
+    added = dupes = 0
+    for q in parsed:
+        if len(questions) >= AI_MAX_QUESTIONS:
+            break
+        key = " ".join(q["question"].lower().split())
+        if key in seen:
+            dupes += 1
+            continue
+        seen.add(key)
+        questions.append(q)
+        added += 1
+
+    total = len(questions)
+    target = session["count"]
+    lines = [f"✅ <b>+{added}</b> questions add hue  ·  Total: <b>{total}/{target}</b>"]
+    if dupes:
+        lines.append(f"♻️ {dupes} duplicate skip kiye")
+    if total >= AI_MAX_QUESTIONS:
+        lines.append(f"⚠️ Maximum {AI_MAX_QUESTIONS} questions ho gaye.")
+    elif total >= target:
+        lines.append("🎯 Target poora ho gaya!")
+    else:
+        lines.append("➕ Aur batch paste karein, ya AI ko <b>next</b> likhein.")
 
     await update.message.reply_text(
-        "⏳ *Generating quiz from your prompt...*",
-        parse_mode=ParseMode.MARKDOWN
-    )
-    await asyncio.sleep(0.5)
-
-    # Try to parse as structured format first
-    questions = parse_quiz_from_text(prompt)
-    if not questions:
-        # Generate template questions based on prompt
-        topics = prompt.split()
-        questions = [
-            {
-                "question": f"Based on '{' '.join(topics[:3])}', what is the key concept?",
-                "a": "Primary Concept", "b": "Secondary Idea",
-                "c": "Related Theory", "d": "Unrelated Fact",
-                "correct": "A"
-            },
-            {
-                "question": f"Which field best relates to '{' '.join(topics[:2])}'?",
-                "a": "Scientific", "b": "Artistic",
-                "c": "Commercial", "d": "General Knowledge",
-                "correct": "A"
-            },
-            {
-                "question": f"What is the main application of this topic?",
-                "a": "Research & Development", "b": "Education",
-                "c": "Industry Practice", "d": "All of the above",
-                "correct": "D"
-            },
-        ]
-
-    user_sessions.setdefault(user_id, {})["questions"] = questions
-    await update.message.reply_text(f"✅ Generated {len(questions)} questions!")
-    return await ask_category(update, context)
+        "\n".join(lines), reply_markup=_ai_status_keyboard(), parse_mode=ParseMode.HTML)
+    return AWAIT_AI_PASTE
 
 
-async def handle_pdf_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Receive and parse PDF file."""
-    if not await ensure_user(update, context):
+async def ai_paste_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    session = _ai_session(user_id)
+
+    if query.data == "aicancel":
+        user_sessions.pop(user_id, None)
+        await query.edit_message_text("❌ Quiz creation cancelled.")
         return ConversationHandler.END
-    user_id = update.effective_user.id
 
-    if not update.message.document:
-        await update.message.reply_text("Please upload a PDF file.")
-        return AWAIT_PDF_FILE
+    if query.data == "aireset":
+        session["questions"] = []
+        session["seen"] = set()
+        await query.edit_message_text(
+            "🗑 Reset ho gaya. Naya AI jawab paste karein.\n"
+            f"Topic: <b>{h(session.get('topic', ''))}</b>",
+            parse_mode=ParseMode.HTML)
+        return AWAIT_AI_PASTE
 
-    # Check mime type
-    if not update.message.document.mime_type == "application/pdf":
-        await update.message.reply_text("❌ That's not a PDF. Please upload a valid PDF file.")
-        return AWAIT_PDF_FILE
-
-    file_id = update.message.document.file_id
-    file_obj = await context.bot.get_file(file_id)
-
-    file_bytes = io.BytesIO()
-    await file_obj.download_to_memory(file_bytes)
-    file_bytes.seek(0)
-
-    await update.message.reply_text("⏳ Parsing PDF...")
-
-    try:
-        text = await extract_text_from_pdf(file_bytes.read())
-        questions = parse_quiz_from_text(text)
-        if not questions:
-            await update.message.reply_text(
-                "❌ Couldn't parse questions from this PDF. Ensure format:\n"
-                "Q: Question?\nA) Opt1\nB) Opt2\nC) Opt3\nD) Opt4\nAnswer: A"
-            )
-            return AWAIT_PDF_FILE
-        user_sessions.setdefault(user_id, {})["questions"] = questions
-        await update.message.reply_text(f"✅ Extracted {len(questions)} questions from PDF!")
+    if query.data == "aidone":
+        if not session.get("questions"):
+            await query.answer("Abhi koi question nahi hai. Pehle AI ka jawab paste karein.", show_alert=True)
+            return AWAIT_AI_PASTE
+        await query.edit_message_text(
+            f"🎉 <b>{len(session['questions'])}</b> questions ready!", parse_mode=ParseMode.HTML)
         return await ask_category(update, context)
-    except Exception as e:
-        await update.message.reply_text(f"❌ PDF parsing error: {str(e)}")
-        return AWAIT_PDF_FILE
+
+    return AWAIT_AI_PASTE
+
+
+async def ai_done_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/done works the same as the Done button."""
+    user_id = update.effective_user.id
+    session = _ai_session(user_id)
+    if not session.get("questions"):
+        await update.message.reply_text("Abhi koi question nahi hai. Pehle AI ka jawab paste karein.")
+        return AWAIT_AI_PASTE
+    return await ask_category(update, context)
 
 
 async def handle_image_question(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -680,7 +773,7 @@ async def handle_category_choice(update: Update, context: ContextTypes.DEFAULT_T
     user_id = query.from_user.id
     session = user_sessions.get(user_id, {})
     questions = session.get("questions", [])
-    title = f"Quiz by {query.from_user.first_name}"
+    title = session.get("topic") or f"Quiz by {query.from_user.first_name}"
 
     # Deduct credit
     if not await require_credits(query, user_id):
@@ -1376,11 +1469,15 @@ def build_create_conversation_handler() -> ConversationHandler:
         states={
             AWAIT_AI_PROMPT: [
                 CallbackQueryHandler(create_method_choice, pattern=r"^create_"),
-                MessageHandler(filters.TEXT & ~filters.COMMAND, handle_ai_text),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, handle_ai_topic),
             ],
-            AWAIT_PDF_FILE: [
-                MessageHandler(filters.Document.ALL, handle_pdf_file),
-                MessageHandler(filters.TEXT & ~filters.COMMAND, handle_pdf_file),
+            AWAIT_AI_OPTIONS: [
+                CallbackQueryHandler(ai_option_choice, pattern=r"^ai(cnt|lang)_|^aicancel$"),
+            ],
+            AWAIT_AI_PASTE: [
+                CallbackQueryHandler(ai_paste_buttons, pattern=r"^ai(done|reset|cancel)$"),
+                CommandHandler("done", ai_done_command),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, ai_paste_received),
             ],
             AWAIT_IMAGE_QUIZ_QUESTION: [
                 MessageHandler(filters.PHOTO, handle_image_question),
