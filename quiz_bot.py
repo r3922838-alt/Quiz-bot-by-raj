@@ -240,6 +240,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     user = update.effective_user
     config = await db.get_admin_config()
+    balance = await db.get_user_credits(user.id)
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📚 Create a Quiz", callback_data="menu_create")],
         [InlineKeyboardButton("🎮 My Quizzes", callback_data="menu_myquizzes"),
@@ -251,7 +252,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"👋 Welcome *{user.first_name}*!\n\n"
         f"🎯 I'm an advanced Quiz Bot.\n"
-        f"✅ You have {FREE_TRIAL_CREDITS} free credits to start!\n\n"
+        f"💳 Aapke paas abhi *{balance}* credits hain.\n\n"
         f"Use /help to see all commands.",
         parse_mode=ParseMode.MARKDOWN,
         reply_markup=keyboard,
