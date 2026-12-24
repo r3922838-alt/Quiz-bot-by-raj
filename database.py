@@ -134,6 +134,15 @@ class DatabasePool:
             )
         """)
 
+        for stmt in (
+            "ALTER TABLE group_schedules ADD COLUMN last_daily_report TEXT",
+            "ALTER TABLE group_schedules ADD COLUMN last_weekly_report TEXT",
+        ):
+            try:
+                cursor.execute(stmt)
+            except sqlite3.OperationalError:
+                pass  # column already exists (runs after the table is created)
+
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS universal_scores (
                 chat_id     INTEGER NOT NULL,
@@ -142,6 +151,18 @@ class DatabasePool:
                 correct     INTEGER NOT NULL DEFAULT 0,
                 attempts    INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (chat_id, user_id)
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS universal_daily (
+                chat_id     INTEGER NOT NULL,
+                day         TEXT NOT NULL,
+                user_id     INTEGER NOT NULL,
+                first_name  TEXT,
+                correct     INTEGER NOT NULL DEFAULT 0,
+                attempts    INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (chat_id, day, user_id)
             )
         """)
 
@@ -399,7 +420,8 @@ class DatabasePool:
 
     async def update_schedule(self, chat_id: int, **fields):
         allowed = {"exam", "interval_min", "enabled", "next_run",
-                   "last_question_id", "set_by"}
+                   "last_question_id", "set_by", "last_daily_report",
+                   "last_weekly_report"}
         updates = {k: v for k, v in fields.items() if k in allowed}
         async with self._lock:
             self._conn.execute(
@@ -420,7 +442,7 @@ class DatabasePool:
     # ── Universal leaderboard ───────────────────────────────────────
 
     async def record_universal_answer(self, chat_id: int, user_id: int,
-                                      first_name: str, correct: bool):
+                                      first_name: str, correct: bool, day: str):
         async with self._lock:
             self._conn.execute("""
                 INSERT INTO universal_scores (chat_id, user_id, first_name, correct, attempts)
@@ -430,7 +452,62 @@ class DatabasePool:
                     attempts = attempts + 1,
                     first_name = excluded.first_name
             """, (chat_id, user_id, first_name, 1 if correct else 0))
+            self._conn.execute("""
+                INSERT INTO universal_daily (chat_id, day, user_id, first_name, correct, attempts)
+                VALUES (?, ?, ?, ?, ?, 1)
+                ON CONFLICT(chat_id, day, user_id) DO UPDATE SET
+                    correct = correct + excluded.correct,
+                    attempts = attempts + 1,
+                    first_name = excluded.first_name
+            """, (chat_id, day, user_id, first_name, 1 if correct else 0))
             self._conn.commit()
+
+    async def daily_board(self, chat_id: int, day: str, limit: int = 3) -> List[sqlite3.Row]:
+        cursor = self._conn.cursor()
+        cursor.execute("""
+            SELECT first_name, correct, attempts FROM universal_daily
+            WHERE chat_id = ? AND day = ? AND attempts > 0
+            ORDER BY correct DESC, attempts ASC LIMIT ?
+        """, (chat_id, day, limit))
+        return cursor.fetchall()
+
+    async def weekly_board(self, chat_id: int, since_day: str, limit: int = 5) -> List[sqlite3.Row]:
+        cursor = self._conn.cursor()
+        cursor.execute("""
+            SELECT user_id, MAX(first_name) AS first_name,
+                   SUM(correct) AS correct, SUM(attempts) AS attempts
+            FROM universal_daily
+            WHERE chat_id = ? AND day >= ?
+            GROUP BY user_id
+            HAVING SUM(attempts) > 0
+            ORDER BY correct DESC, attempts ASC LIMIT ?
+        """, (chat_id, since_day, limit))
+        return cursor.fetchall()
+
+    async def groups_active_on(self, day: str) -> List[int]:
+        cursor = self._conn.cursor()
+        cursor.execute("SELECT DISTINCT chat_id FROM universal_daily WHERE day = ?", (day,))
+        return [r["chat_id"] for r in cursor.fetchall()]
+
+    async def pool_stats(self, day: str) -> List[sqlite3.Row]:
+        cursor = self._conn.cursor()
+        cursor.execute("""
+            SELECT q.exam AS exam,
+                   COUNT(DISTINCT q.quiz_code) AS quizzes,
+                   (SELECT COUNT(*) FROM questions x
+                      JOIN quizzes y ON y.quiz_code = x.quiz_code
+                      WHERE y.is_universal = 1 AND y.exam = q.exam COLLATE NOCASE) AS questions,
+                   (SELECT COUNT(*) FROM group_schedules g
+                      WHERE g.enabled = 1 AND g.exam = q.exam COLLATE NOCASE) AS active_groups,
+                   (SELECT COALESCE(SUM(d.attempts), 0) FROM universal_daily d
+                      JOIN group_schedules g ON g.chat_id = d.chat_id
+                      WHERE d.day = ? AND g.exam = q.exam COLLATE NOCASE) AS answers_today
+            FROM quizzes q
+            WHERE q.is_universal = 1 AND q.exam IS NOT NULL AND q.is_active = 1
+            GROUP BY q.exam COLLATE NOCASE
+            ORDER BY q.exam COLLATE NOCASE
+        """, (day,))
+        return cursor.fetchall()
 
     async def universal_board(self, chat_id: int, limit: int = 10) -> List[sqlite3.Row]:
         cursor = self._conn.cursor()

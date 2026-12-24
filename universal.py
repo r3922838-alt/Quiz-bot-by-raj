@@ -49,6 +49,10 @@ def _ist(ts: float) -> datetime:
     return datetime.fromtimestamp(ts, IST)
 
 
+def _day(ts: float) -> str:
+    return _ist(ts).strftime("%Y-%m-%d")
+
+
 def in_window(ts: float) -> bool:
     return WINDOW_START <= _ist(ts).hour < WINDOW_END
 
@@ -184,6 +188,48 @@ async def _reveal(app: Application, question_id: int, entry: dict) -> None:
         log.warning("Reveal failed in %s: %s", chat_id, exc)
 
 
+async def _send_winner_reports(app: Application, now: float) -> None:
+    """Daily top 3 at window end; weekly top 5 on Sunday window end."""
+    local = _ist(now)
+    if local.hour < WINDOW_END:
+        return
+    today = _day(now)
+    week_key = f"{local.isocalendar().year}-W{local.isocalendar().week:02d}"
+    is_sunday = local.weekday() == 6
+
+    for chat_id in await db.groups_active_on(today):
+        try:
+            sched = await db.get_schedule(chat_id)
+            if sched is None or sched["last_daily_report"] != today:
+                rows = await db.daily_board(chat_id, today, 3)
+                if rows:
+                    lines = [f"{MEDALS[i]} {h(r['first_name'] or 'User')} — <b>{r['correct']}</b> sahi / {r['attempts']}"
+                             for i, r in enumerate(rows)]
+                    await app.bot.send_message(
+                        chat_id,
+                        f"🏆 <b>Aaj ke Top Scorers</b>\n📅 {today}\n━━━━━━━━━━━━━━━━━━━━\n"
+                        + "\n".join(lines)
+                        + "\n\n🔥 Kal phir milte hain!",
+                        parse_mode=ParseMode.HTML)
+                await db.update_schedule(chat_id, last_daily_report=today)
+
+            if is_sunday and (sched is None or sched["last_weekly_report"] != week_key):
+                since = _day(now - 6 * 86400)
+                rows = await db.weekly_board(chat_id, since, 5)
+                if rows:
+                    lines = [f"{MEDALS[i] if i < 3 else str(i + 1) + '.'} {h(r['first_name'] or 'User')} — "
+                             f"<b>{r['correct']}</b> sahi / {r['attempts']}"
+                             for i, r in enumerate(rows)]
+                    await app.bot.send_message(
+                        chat_id,
+                        f"👑 <b>Weekly Champions</b>\n📅 {since} se {today} tak\n━━━━━━━━━━━━━━━━━━━━\n"
+                        + "\n".join(lines),
+                        parse_mode=ParseMode.HTML)
+                await db.update_schedule(chat_id, last_weekly_report=week_key)
+        except TelegramError as exc:
+            log.warning("Winner report failed in %s: %s", chat_id, exc)
+
+
 async def _tick(app: Application) -> None:
     now = time.time()
     store = app.bot_data.setdefault(ANSWERS_KEY, {})
@@ -201,6 +247,11 @@ async def _tick(app: Application) -> None:
             await _post_next(app, sched)
         except Exception:
             log.exception("post failed for chat %s", sched["chat_id"])
+
+    try:
+        await _send_winner_reports(app, now)
+    except Exception:
+        log.exception("winner reports failed")
 
 
 async def _scheduler_loop(app: Application) -> None:
@@ -248,7 +299,8 @@ async def universal_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     correct = row is not None and letter == row["correct"]
     entry["correct" if correct else "wrong"] += 1
     await db.record_universal_answer(
-        entry["chat_id"], uid, query.from_user.first_name or "User", correct)
+        entry["chat_id"], uid, query.from_user.first_name or "User", correct,
+        _day(time.time()))
 
     await query.answer(
         "🎉 Sahi jawab!" if correct else "❌ Galat jawab. Agle question par wapas aayein.",
@@ -437,6 +489,31 @@ async def universal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode=ParseMode.HTML)
 
 
+async def poolstats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/poolstats  (owner only)"""
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Ye command sirf owner ke liye hai.")
+        return
+    rows = await db.pool_stats(_day(time.time()))
+    if not rows:
+        await update.message.reply_text("Abhi koi universal pool nahi hai.")
+        return
+    lines = []
+    total_groups = total_answers = 0
+    for r in rows:
+        total_groups += r["active_groups"]
+        total_answers += r["answers_today"]
+        lines.append(
+            f"🎓 <b>{h(r['exam'])}</b>\n"
+            f"   📚 {r['quizzes']} quiz · ❓ {r['questions']} questions\n"
+            f"   👥 {r['active_groups']} groups active · 📝 {r['answers_today']} answers aaj"
+        )
+    await update.message.reply_text(
+        "📊 <b>Pool Stats</b>\n━━━━━━━━━━━━━━━━━━━━\n" + "\n\n".join(lines)
+        + f"\n\n<b>Total:</b> {total_groups} active groups · {total_answers} answers aaj",
+        parse_mode=ParseMode.HTML)
+
+
 async def ununiversal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/ununiversal <QuizCode>  (owner only)"""
     if update.effective_user.id != OWNER_ID:
@@ -462,6 +539,7 @@ def register_universal_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("ulb", universal_board_command))
     app.add_handler(CommandHandler("universal", universal_command))
     app.add_handler(CommandHandler("ununiversal", ununiversal_command))
+    app.add_handler(CommandHandler("poolstats", poolstats_command))
     app.add_handler(CallbackQueryHandler(universal_answer, pattern=r"^uans_"))
     app.add_handler(CallbackQueryHandler(schedule_callback, pattern=r"^sch\|"))
 
