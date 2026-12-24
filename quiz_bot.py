@@ -20,7 +20,7 @@ import aiofiles
 
 from telegram import (
     Update, InlineKeyboardButton, InlineKeyboardMarkup,
-    ChatMemberAdministrator, ChatMemberOwner
+    ChatMemberAdministrator, ChatMemberOwner, BotCommand
 )
 from telegram.ext import (
     Application, CommandHandler, MessageHandler, CallbackQueryHandler,
@@ -235,17 +235,56 @@ async def build_help_text() -> str:
 # ═══════════════════════════════════════════════════════════════════
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Welcome message."""
+    """Welcome message with main menu buttons."""
     if not await ensure_user(update, context):
         return
     user = update.effective_user
+    config = await db.get_admin_config()
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("📚 Create a Quiz", callback_data="menu_create")],
+        [InlineKeyboardButton("🎮 My Quizzes", callback_data="menu_myquizzes"),
+         InlineKeyboardButton("💳 Credits", callback_data="menu_credits")],
+        [InlineKeyboardButton("❓ Help", callback_data="menu_help")],
+        [InlineKeyboardButton("📢 Updates Channel", url=config["channel_updates"]),
+         InlineKeyboardButton("🛒 Buy Credits", url=config["channel_plans"])],
+    ])
     await update.message.reply_text(
         f"👋 Welcome *{user.first_name}*!\n\n"
         f"🎯 I'm an advanced Quiz Bot.\n"
-        f"✅ You received {FREE_TRIAL_CREDITS} free credits to start!\n\n"
+        f"✅ You have {FREE_TRIAL_CREDITS} free credits to start!\n\n"
         f"Use /help to see all commands.",
-        parse_mode=ParseMode.MARKDOWN
+        parse_mode=ParseMode.MARKDOWN,
+        reply_markup=keyboard,
     )
+
+
+async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle main menu buttons by sending the matching command hint or info."""
+    query = update.callback_query
+    await query.answer()
+    action = query.data
+    if action == "menu_create":
+        await query.message.reply_text("Quiz banane ke liye /create bhejein.")
+    elif action == "menu_myquizzes":
+        await query.message.reply_text("Apne quizzes dekhne ke liye /myquizzes bhejein.")
+    elif action == "menu_credits":
+        await query.message.reply_text("Apne credits dekhne ke liye /credits bhejein.")
+    elif action == "menu_help":
+        await query.message.reply_text("Poori guide ke liye /help bhejein.")
+
+
+async def set_bot_commands(application: Application):
+    """Register the slash-command list shown in Telegram's Menu button."""
+    await application.bot.set_my_commands([
+        BotCommand("start", "Start the bot"),
+        BotCommand("create", "Create a new quiz"),
+        BotCommand("play", "Play a quiz by code"),
+        BotCommand("myquizzes", "Your created quizzes"),
+        BotCommand("credits", "Check your credits"),
+        BotCommand("mystats", "Your performance stats"),
+        BotCommand("leaderboard", "Global leaderboard"),
+        BotCommand("help", "Full guide"),
+    ])
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1225,6 +1264,7 @@ def build_admin_conversation_handler() -> ConversationHandler:
 async def post_init(application: Application):
     """Initialize database on startup."""
     await db.connect()
+    await set_bot_commands(application)
     print("✅ Database initialized. Bot is ready.")
 
 
@@ -1236,6 +1276,7 @@ if __name__ == "__main__":
 
     # Basic commands
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu_"))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("credits", credits_command))
     app.add_handler(CommandHandler("myquizzes", my_quizzes))
