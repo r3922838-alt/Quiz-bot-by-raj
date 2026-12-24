@@ -1,0 +1,19 @@
+[Unit]
+Description=Telegram Quiz Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=quizbot
+Group=quizbot
+WorkingDirectory=/opt/quiz-bot
+EnvironmentFile=/opt/quiz-bot/.env
+ExecStart=/opt/quiz-bot/venv/bin/python /opt/quiz-bot/quiz_bot.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

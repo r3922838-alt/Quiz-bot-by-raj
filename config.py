@@ -4,12 +4,20 @@ All tunable parameters, tokens, and constants live here.
 """
 import os
 
-# ─── BOT CREDENTIALS ───────────────────────────────────────────────
-BOT_TOKEN = os.getenv("QUIZ_BOT_TOKEN", "8861233667:AAFxYRKUkv2MUTFdflGpiWK8HnRbOaDdQe4")
+
+def _required(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise RuntimeError(f"Environment variable {name} is required (see .env.example)")
+    return value
+
+
+# ─── BOT CREDENTIALS (from environment only, never hardcode) ─────
+BOT_TOKEN = _required("QUIZ_BOT_TOKEN")
 
 # ─── ADMIN AUTH ────────────────────────────────────────────────────
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "thakur8888")
-OWNER_ID = int(os.getenv("OWNER_ID", "1234567890"))  # Set your Telegram user ID here
+ADMIN_PASSWORD = _required("ADMIN_PASSWORD")
+OWNER_ID = int(_required("OWNER_ID"))
 
 # ─── DATABASE ──────────────────────────────────────────────────────
 DATABASE_PATH = os.getenv("DATABASE_PATH", "quiz_bot.db")
@@ -31,5 +39,5 @@ IMAGE_MAX_WIDTH = 800
 IMAGE_QUALITY = 55  # 0-100, lower = smaller file
 
 # ─── FILE PATHS ────────────────────────────────────────────────────
-UPLOAD_DIR = "uploads"
+UPLOAD_DIR = os.getenv("UPLOAD_DIR", "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
