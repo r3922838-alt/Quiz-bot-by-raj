@@ -37,18 +37,18 @@ class DatabasePool:
         cursor = self._conn.cursor()
 
         # ── Users Table ──────────────────────────────────────────────
-        cursor.execute("""
+        cursor.execute(f"""
             CREATE TABLE IF NOT EXISTS users (
                 user_id       INTEGER PRIMARY KEY,
                 username      TEXT,
                 first_name    TEXT,
-                credits       INTEGER NOT NULL DEFAULT ?,
+                credits       INTEGER NOT NULL DEFAULT {FREE_TRIAL_CREDITS},
                 joined_at     TEXT NOT NULL DEFAULT (datetime('now')),
                 is_banned     INTEGER NOT NULL DEFAULT 0,
                 total_quizzes_played INTEGER NOT NULL DEFAULT 0,
                 total_correct     INTEGER NOT NULL DEFAULT 0
             )
-        """, (FREE_TRIAL_CREDITS,))
+        """)
 
         # ── Admin Config Table (singleton row) ──────────────────────
         cursor.execute("""
