@@ -279,6 +279,8 @@ async def set_bot_commands(application: Application):
         BotCommand("start", "Start the bot"),
         BotCommand("create", "Create a new quiz"),
         BotCommand("play", "Play a quiz by code"),
+        BotCommand("autoplay", "Timed auto quiz in group (admins)"),
+        BotCommand("stopquiz", "Stop running auto quiz (admins)"),
         BotCommand("myquizzes", "Your created quizzes"),
         BotCommand("credits", "Check your credits"),
         BotCommand("mystats", "Your performance stats"),
@@ -480,7 +482,7 @@ async def handle_ai_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             },
         ]
 
-    user_sessions[user_id]["questions"] = questions
+    user_sessions.setdefault(user_id, {})["questions"] = questions
     await update.message.reply_text(f"✅ Generated {len(questions)} questions!")
     return await ask_category(update, context)
 
@@ -518,7 +520,7 @@ async def handle_pdf_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Q: Question?\nA) Opt1\nB) Opt2\nC) Opt3\nD) Opt4\nAnswer: A"
             )
             return AWAIT_PDF_FILE
-        user_sessions[user_id]["questions"] = questions
+        user_sessions.setdefault(user_id, {})["questions"] = questions
         await update.message.reply_text(f"✅ Extracted {len(questions)} questions from PDF!")
         return await ask_category(update, context)
     except Exception as e:
@@ -568,7 +570,7 @@ async def handle_image_options(update: Update, context: ContextTypes.DEFAULT_TYP
     if not await ensure_user(update, context):
         return ConversationHandler.END
     user_id = update.effective_user.id
-    user_sessions[user_id]["question_text"] = update.message.text
+    user_sessions.setdefault(user_id, {})["question_text"] = update.message.text
 
     await update.message.reply_text(
         "Now send the 4 options in this exact format:\n\n"
@@ -601,7 +603,7 @@ async def handle_image_answer(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
         return AWAIT_IMAGE_QUIZ_ANSWER
 
-    user_sessions[user_id]["options"] = opts
+    user_sessions.setdefault(user_id, {})["options"] = opts
 
     await update.message.reply_text(
         "Which is the correct answer? Reply with just: A, B, C, or D"
@@ -628,7 +630,7 @@ async def handle_image_correct_answer(update: Update, context: ContextTypes.DEFA
         "correct": answer,
         "image_path": session.get("image_path")
     }]
-    user_sessions[user_id]["questions"] = questions
+    user_sessions.setdefault(user_id, {})["questions"] = questions
 
     await update.message.reply_text("✅ Question built! Now choose a category.")
     return await ask_category(update, context)
@@ -836,6 +838,24 @@ async def handle_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     game_key = f"game_{chat_id}_{quiz_code}"
     game = context.chat_data.get(game_key)
 
+    # Auto-timed game: answers are ephemeral toasts, the question message stays as is
+    if game and game.get("auto"):
+        if q_index != game["current"]:
+            await query.answer("⏰ Time up for this question!", show_alert=False)
+            return
+        if user_id in game["answered"]:
+            await query.answer("Aap is question ka jawab de chuke hain.", show_alert=False)
+            return
+        game["answered"].add(user_id)
+        q = game["questions"][q_index]
+        if chosen == q["correct"]:
+            game["scores"][user_id] = game["scores"].get(user_id, 0) + 1
+            await query.answer("✅ Sahi jawab!", show_alert=False)
+        else:
+            game["scores"].setdefault(user_id, 0)
+            await query.answer("❌ Galat jawab!", show_alert=False)
+        return
+
     if not game or q_index != game["current"]:
         await query.edit_message_text("⏳ This question has expired or already been answered!")
         return
@@ -874,6 +894,7 @@ async def end_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     game_key = f"game_{chat_id}_{quiz_code}"
     game = context.chat_data.pop(game_key, None)
+    context.chat_data.pop(f"auto_running_{chat_id}", None)
 
     if not game:
         return
@@ -939,6 +960,161 @@ async def end_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE,
         "\\n".join(lines),
         parse_mode=ParseMode.MARKDOWN
     )
+
+
+async def auto_send_question(bot, chat_id: int, quiz_code: str,
+                             questions: List[Dict], index: int):
+    """Send one question for an auto-timed game (no Update object needed)."""
+    q = questions[index]
+    keyboard = [
+        [InlineKeyboardButton(f"{L}) {q[L.lower()][:40]}", callback_data=f"ans_{quiz_code}_{index}_{L}")]
+        for L in ("A", "B", "C", "D")
+    ]
+    text = f"⏱ *Q{index+1}/{len(questions)}:* {q['question']}"
+    if q.get("image_path") and os.path.exists(q["image_path"]):
+        async with aiofiles.open(q["image_path"], 'rb') as f:
+            img_bytes = await f.read()
+        await bot.send_photo(chat_id=chat_id, photo=io.BytesIO(img_bytes), caption=text,
+                             reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.MARKDOWN)
+    else:
+        await bot.send_message(chat_id=chat_id, text=text,
+                               reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.MARKDOWN)
+
+
+async def auto_game_runner(context: ContextTypes.DEFAULT_TYPE, chat_id: int,
+                           quiz_code: str, game_key: str, game: dict):
+    """Background loop: send a question, wait, reveal answer, next. Ends with leaderboard."""
+    interval = game["interval"]
+    while context.chat_data.get(game_key) is game:
+        idx = game["current"]
+        if idx >= game["total"]:
+            break
+        game["answered"] = set()
+        await auto_send_question(context.bot, chat_id, quiz_code, game["questions"], idx)
+        await asyncio.sleep(interval)
+        if context.chat_data.get(game_key) is not game:
+            return  # stopped by /stopquiz
+        q = game["questions"][idx]
+        correct_text = q[q["correct"].lower()]
+        await context.bot.send_message(
+            chat_id,
+            f"⏰ Time up! Sahi jawab: *{q['correct']}) {correct_text}*",
+            parse_mode=ParseMode.MARKDOWN
+        )
+        game["current"] += 1
+        await asyncio.sleep(3)
+
+    if context.chat_data.get(game_key) is game:
+        await end_quiz(None, context, chat_id, quiz_code)
+
+
+async def autoplay_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/autoplay <QuizCode> [seconds] - group admins start a timed auto quiz."""
+    if not await ensure_user(update, context):
+        return
+    chat = update.effective_chat
+    user_id = update.effective_user.id
+
+    if chat.type not in ("group", "supergroup"):
+        await update.message.reply_text("Ye command group mein use karein.")
+        return
+
+    args = context.args
+    if not args:
+        await update.message.reply_text(
+            "Usage: `/autoplay <QuizCode> [seconds]`\nExample: `/autoplay QZ7A3B 30`",
+            parse_mode=ParseMode.MARKDOWN)
+        return
+
+    try:
+        member = await chat.get_member(user_id)
+        if not (is_admin_or_owner(member) or user_id == OWNER_ID):
+            await update.message.reply_text("⛔ Sirf group admins auto quiz chala sakte hain.")
+            return
+    except Exception:
+        await update.message.reply_text("⛔ Permission check failed.")
+        return
+
+    quiz_code = args[0].strip().upper()
+    if not quiz_code.startswith(QUIZ_CODE_PREFIX):
+        quiz_code = f"{QUIZ_CODE_PREFIX}{quiz_code}"
+
+    try:
+        interval = int(args[1]) if len(args) > 1 else 30
+    except ValueError:
+        interval = 30
+    interval = max(10, min(interval, 300))
+
+    quiz = await db.get_quiz(quiz_code)
+    if not quiz:
+        await update.message.reply_text(f"❌ Quiz `{quiz_code}` nahi mila.", parse_mode=ParseMode.MARKDOWN)
+        return
+
+    game_key = f"game_{chat.id}_{quiz_code}"
+    running_key = f"auto_running_{chat.id}"
+    if context.chat_data.get(running_key):
+        await update.message.reply_text("⚠️ Is group mein ek quiz pehle se chal raha hai. /stopquiz se rokein.")
+        return
+
+    questions = await db.get_quiz_questions(quiz_code)
+    if not questions:
+        await update.message.reply_text("❌ Is quiz mein koi question nahi hai.")
+        return
+
+    shuffled = shuffle_quiz([dict(q) for q in questions])
+    await db.increment_play_count(quiz_code)
+
+    game = {
+        "auto": True,
+        "questions": shuffled,
+        "current": 0,
+        "scores": {},
+        "answered": set(),
+        "quiz_code": quiz_code,
+        "title": quiz["title"],
+        "total": len(shuffled),
+        "interval": interval,
+    }
+    context.chat_data[game_key] = game
+    context.chat_data[running_key] = game_key
+
+    await update.message.reply_text(
+        f"🤖 *{quiz['title']}* shuru! {len(shuffled)} questions, har {interval} second mein ek.\n"
+        f"Button dabakar jawab dein. Rokne ke liye /stopquiz",
+        parse_mode=ParseMode.MARKDOWN)
+
+    game["task"] = asyncio.create_task(
+        auto_game_runner(context, chat.id, quiz_code, game_key, game))
+
+
+async def stopquiz_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/stopquiz - group admins stop the running auto quiz and show scores."""
+    chat = update.effective_chat
+    user_id = update.effective_user.id
+    running_key = f"auto_running_{chat.id}"
+    game_key = context.chat_data.get(running_key)
+    if not game_key:
+        await update.message.reply_text("Is group mein koi auto quiz nahi chal raha.")
+        return
+
+    try:
+        member = await chat.get_member(user_id)
+        if not (is_admin_or_owner(member) or user_id == OWNER_ID):
+            await update.message.reply_text("⛔ Sirf group admins ise rok sakte hain.")
+            return
+    except Exception:
+        await update.message.reply_text("⛔ Permission check failed.")
+        return
+
+    game = context.chat_data.get(game_key)
+    context.chat_data.pop(running_key, None)
+    if game:
+        task = game.get("task")
+        if task and not task.done():
+            task.cancel()
+        quiz_code = game["quiz_code"]
+        await update.message.reply_text("🛑 Quiz rok diya gaya. Final scores:")
+        await end_quiz(None, context, chat.id, quiz_code)
 
 
 async def quiz_leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1272,6 +1448,10 @@ if __name__ == "__main__":
     app = Application.builder() \
         .token(BOT_TOKEN) \
         .post_init(post_init) \
+        .connect_timeout(20) \
+        .read_timeout(30) \
+        .write_timeout(30) \
+        .pool_timeout(20) \
         .build()
 
     # Basic commands
@@ -1287,6 +1467,8 @@ if __name__ == "__main__":
 
     # Play command
     app.add_handler(CommandHandler("play", play_quiz))
+    app.add_handler(CommandHandler("autoplay", autoplay_command))
+    app.add_handler(CommandHandler("stopquiz", stopquiz_command))
 
     # Answer callback handler
     app.add_handler(
