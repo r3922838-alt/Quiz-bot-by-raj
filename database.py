@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 import random
 import string
 
-from config import DATABASE_PATH, FREE_TRIAL_CREDITS, CATEGORIES
+from config import DATABASE_PATH, FREE_TRIAL_CREDITS, CATEGORIES, QUIZ_CODE_PREFIX
 
 
 class DatabasePool:
@@ -108,6 +108,40 @@ class DatabasePool:
                 played_at   TEXT NOT NULL DEFAULT (datetime('now')),
                 FOREIGN KEY (user_id) REFERENCES users(user_id),
                 FOREIGN KEY (quiz_code) REFERENCES quizzes(quiz_code)
+            )
+        """)
+
+        # ── Universal pool + group scheduler (migrations are idempotent) ──
+        for stmt in (
+            "ALTER TABLE quizzes ADD COLUMN exam TEXT",
+            "ALTER TABLE quizzes ADD COLUMN is_universal INTEGER NOT NULL DEFAULT 0",
+        ):
+            try:
+                cursor.execute(stmt)
+            except sqlite3.OperationalError:
+                pass  # column already exists
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS group_schedules (
+                chat_id          INTEGER PRIMARY KEY,
+                exam             TEXT,
+                interval_min     INTEGER NOT NULL DEFAULT 30,
+                enabled          INTEGER NOT NULL DEFAULT 0,
+                next_run         REAL NOT NULL DEFAULT 0,
+                last_question_id INTEGER NOT NULL DEFAULT 0,
+                set_by           INTEGER,
+                updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS universal_scores (
+                chat_id     INTEGER NOT NULL,
+                user_id     INTEGER NOT NULL,
+                first_name  TEXT,
+                correct     INTEGER NOT NULL DEFAULT 0,
+                attempts    INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (chat_id, user_id)
             )
         """)
 
@@ -304,6 +338,108 @@ class DatabasePool:
         async with self._lock:
             self._conn.execute(f"UPDATE admin_config SET {set_clause} WHERE id = 1", values)
             self._conn.commit()
+
+    # ── Universal pool ──────────────────────────────────────────────
+
+    async def set_universal(self, quiz_code: str, exam: Optional[str]) -> bool:
+        async with self._lock:
+            cur = self._conn.execute(
+                "UPDATE quizzes SET is_universal = ?, exam = ? WHERE quiz_code = ?",
+                (1 if exam else 0, exam, quiz_code))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    async def list_exams(self) -> List[sqlite3.Row]:
+        cursor = self._conn.cursor()
+        cursor.execute("""
+            SELECT q.exam AS exam,
+                   COUNT(DISTINCT q.quiz_code) AS quizzes,
+                   COUNT(qs.id) AS questions
+            FROM quizzes q
+            LEFT JOIN questions qs ON qs.quiz_code = q.quiz_code
+            WHERE q.is_universal = 1 AND q.exam IS NOT NULL AND q.is_active = 1
+            GROUP BY q.exam COLLATE NOCASE
+            ORDER BY q.exam COLLATE NOCASE
+        """)
+        return cursor.fetchall()
+
+    async def next_universal_question(self, exam: str, after_id: int) -> Optional[sqlite3.Row]:
+        """Next question of the exam pool after after_id; wraps to the start when exhausted."""
+        sql = """
+            SELECT qs.*, q.title AS quiz_title
+            FROM questions qs
+            JOIN quizzes q ON q.quiz_code = qs.quiz_code
+            WHERE q.is_universal = 1 AND q.is_active = 1
+              AND q.exam = ? COLLATE NOCASE AND qs.id > ?
+            ORDER BY qs.id LIMIT 1
+        """
+        cursor = self._conn.cursor()
+        cursor.execute(sql, (exam, after_id))
+        row = cursor.fetchone()
+        if row is None and after_id > 0:
+            cursor.execute(sql, (exam, 0))
+            row = cursor.fetchone()
+        return row
+
+    async def get_question(self, question_id: int) -> Optional[sqlite3.Row]:
+        cursor = self._conn.cursor()
+        cursor.execute("""
+            SELECT qs.*, q.title AS quiz_title
+            FROM questions qs JOIN quizzes q ON q.quiz_code = qs.quiz_code
+            WHERE qs.id = ?
+        """, (question_id,))
+        return cursor.fetchone()
+
+    # ── Group schedules ─────────────────────────────────────────────
+
+    async def get_schedule(self, chat_id: int) -> Optional[sqlite3.Row]:
+        cursor = self._conn.cursor()
+        cursor.execute("SELECT * FROM group_schedules WHERE chat_id = ?", (chat_id,))
+        return cursor.fetchone()
+
+    async def update_schedule(self, chat_id: int, **fields):
+        allowed = {"exam", "interval_min", "enabled", "next_run",
+                   "last_question_id", "set_by"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        async with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO group_schedules (chat_id) VALUES (?)", (chat_id,))
+            if updates:
+                set_clause = ", ".join(f"{k} = ?" for k in updates)
+                self._conn.execute(
+                    f"UPDATE group_schedules SET {set_clause}, updated_at = datetime('now') "
+                    f"WHERE chat_id = ?", [*updates.values(), chat_id])
+            self._conn.commit()
+
+    async def due_schedules(self, now: float) -> List[sqlite3.Row]:
+        cursor = self._conn.cursor()
+        cursor.execute(
+            "SELECT * FROM group_schedules WHERE enabled = 1 AND next_run <= ?", (now,))
+        return cursor.fetchall()
+
+    # ── Universal leaderboard ───────────────────────────────────────
+
+    async def record_universal_answer(self, chat_id: int, user_id: int,
+                                      first_name: str, correct: bool):
+        async with self._lock:
+            self._conn.execute("""
+                INSERT INTO universal_scores (chat_id, user_id, first_name, correct, attempts)
+                VALUES (?, ?, ?, ?, 1)
+                ON CONFLICT(chat_id, user_id) DO UPDATE SET
+                    correct = correct + excluded.correct,
+                    attempts = attempts + 1,
+                    first_name = excluded.first_name
+            """, (chat_id, user_id, first_name, 1 if correct else 0))
+            self._conn.commit()
+
+    async def universal_board(self, chat_id: int, limit: int = 10) -> List[sqlite3.Row]:
+        cursor = self._conn.cursor()
+        cursor.execute("""
+            SELECT first_name, correct, attempts FROM universal_scores
+            WHERE chat_id = ? AND attempts > 0
+            ORDER BY correct DESC, attempts ASC LIMIT ?
+        """, (chat_id, limit))
+        return cursor.fetchall()
 
     # ── Ban / Utility ───────────────────────────────────────────────
 

@@ -6,6 +6,7 @@ Built on python-telegram-bot v20+ with asyncio.
 
 Author: HackerAI
 """
+import html
 import io
 import os
 import re
@@ -34,6 +35,13 @@ from config import (
     IMAGE_MAX_WIDTH, IMAGE_QUALITY, UPLOAD_DIR, OWNER_ID
 )
 from database import db
+from universal import (
+    register_universal_handlers, start_scheduler, UNIVERSAL_BOT_COMMANDS
+)
+
+def h(value) -> str:
+    """Escape text for Telegram HTML parse mode."""
+    return html.escape(str(value or ""), quote=False)
 
 # ─── Conversation States ────────────────────────────────────────────
 (
@@ -287,7 +295,7 @@ async def set_bot_commands(application: Application):
         BotCommand("mystats", "Your performance stats"),
         BotCommand("leaderboard", "Global leaderboard"),
         BotCommand("help", "Full guide"),
-    ])
+    ] + UNIVERSAL_BOT_COMMANDS)
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -781,40 +789,44 @@ async def play_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def send_question(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         chat_id: int, quiz_code: str, questions: List[Dict],
                         index: int):
-    """Send a quiz question with inline answer buttons."""
+    """Send a quiz question with inline answer buttons (HTML styled)."""
     if index >= len(questions):
         await end_quiz(update, context, chat_id, quiz_code)
         return
 
     q = questions[index]
-    
-    # Build option buttons (shuffled positions already in q)
-    options = [
-        ('A', q['a']), ('B', q['b']), ('C', q['c']), ('D', q['d'])
-    ]
-    keyboard = [
-        [InlineKeyboardButton(f"{opt[0]}) {opt[1][:40]}", callback_data=f"ans_{quiz_code}_{index}_{opt[0]}")]
-        for opt in options
-    ]
+    total = len(questions)
+    filled = round(((index + 1) / total) * 10)
+    progress = "▰" * filled + "▱" * (10 - filled)
 
-    # If question has an image, send as media group
+    keyboard = [
+        [InlineKeyboardButton(f"{letter}  ·  {q[letter.lower()][:40]}",
+                              callback_data=f"ans_{quiz_code}_{index}_{letter}")]
+        for letter in ("A", "B", "C", "D")
+    ]
+    text = (
+        f"🧠 <b>Question {index + 1} of {total}</b>\n"
+        f"{progress}\n\n"
+        f"❓ <b>{h(q['question'])}</b>\n\n"
+        f"⏳ Ek option chuniye"
+    )
+
     if q.get("image_path") and os.path.exists(q["image_path"]):
         async with aiofiles.open(q["image_path"], 'rb') as f:
             img_bytes = await f.read()
         await context.bot.send_photo(
             chat_id=chat_id,
             photo=io.BytesIO(img_bytes),
-            caption=f"*Q{index+1}/{len(questions)}:* {q['question']}",
+            caption=text,
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode=ParseMode.MARKDOWN
+            parse_mode=ParseMode.HTML
         )
     else:
-        text = f"*Q{index+1}/{len(questions)}:* {q['question']}"
         await context.bot.send_message(
             chat_id=chat_id,
             text=text,
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode=ParseMode.MARKDOWN
+            parse_mode=ParseMode.HTML
         )
 
 
@@ -876,11 +888,14 @@ async def handle_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chosen_text = q[chosen.lower()] if chosen in ('A','B','C','D') else "?"
 
     if is_correct:
-        reply = f"✅ *Correct!* ({chosen}) {chosen_text}"
+        reply = f"🎉 <b>Sahi jawab!</b>  ({h(chosen)}) {h(chosen_text)}"
     else:
-        reply = f"❌ *Wrong!* You chose {chosen}) {chosen_text}\n✅ Correct: {q['correct']}) {correct_text}"
+        reply = (
+            f"❌ <b>Galat jawab</b>  (you: {h(chosen)}) {h(chosen_text)}\n"
+            f"✅ <b>Sahi: {h(q['correct'])}) {h(correct_text)}</b>"
+        )
 
-    await query.edit_message_text(reply, parse_mode=ParseMode.MARKDOWN)
+    await query.edit_message_text(reply, parse_mode=ParseMode.HTML)
 
     # Advance to next question
     game["current"] += 1
@@ -909,59 +924,39 @@ async def end_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     # No answers
     if not scores:
-        await context.bot.send_message(
-            chat_id,
-            "😴 No one answered any questions!"
-        )
+        await context.bot.send_message(chat_id, "😴 Kisi ne bhi jawab nahi diya!")
         return
 
     # Sort scores
     sorted_scores = sorted(scores.items(), key=lambda x: -x[1])
-
-    lines = ["🏆 *Quiz Over! Final Scores*\\n"]
-
     medals = ["🥇", "🥈", "🥉"]
 
+    lines = [
+        "🏁 <b>Quiz Over!</b>",
+        f"📘 <i>{h(game['title'])}</i>",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ]
     for i, (uid, score) in enumerate(sorted_scores):
-
         try:
             member = await context.bot.get_chat_member(chat_id, uid)
             name = member.user.first_name or f"User{uid}"
-
         except Exception:
             name = f"User{uid}"
-
         medal = medals[i] if i < 3 else f"{i+1}."
+        lines.append(f"{medal} {h(name)} — <b>{score}/{total}</b>")
 
-        lines.append(
-            f"{medal} {name} — {score}/{total}"
-        )
-
-    # Database leaderboard
     db_top = await db.get_leaderboard(quiz_code, 5)
-
     if len(db_top) > len(sorted_scores):
-
-        lines.append("\\n📊 *All-Time Leaderboard:*")
-
+        lines.append("\n📊 <b>All-Time Leaderboard</b>")
         for i, row in enumerate(db_top[:5], 1):
-
-            name = (
-                row['first_name']
-                or row['username']
-                or f"User{row['user_id']}"
-            )
-
-            lines.append(
-                f"{i}. {name} — {row['score']}/{row['total']}"
-            )
+            name = row['first_name'] or row['username'] or f"User{row['user_id']}"
+            lines.append(f"{i}. {h(name)} — {row['score']}/{row['total']}")
 
     await context.bot.send_message(
         chat_id,
-        "\\n".join(lines),
-        parse_mode=ParseMode.MARKDOWN
+        "\n".join(lines),
+        parse_mode=ParseMode.HTML
     )
-
 
 async def auto_send_question(bot, chat_id: int, quiz_code: str,
                              questions: List[Dict], index: int):
@@ -971,15 +966,15 @@ async def auto_send_question(bot, chat_id: int, quiz_code: str,
         [InlineKeyboardButton(f"{L}) {q[L.lower()][:40]}", callback_data=f"ans_{quiz_code}_{index}_{L}")]
         for L in ("A", "B", "C", "D")
     ]
-    text = f"⏱ *Q{index+1}/{len(questions)}:* {q['question']}"
+    text = f"⏱ <b>Q{index+1}/{len(questions)}:</b> {h(q['question'])}"
     if q.get("image_path") and os.path.exists(q["image_path"]):
         async with aiofiles.open(q["image_path"], 'rb') as f:
             img_bytes = await f.read()
         await bot.send_photo(chat_id=chat_id, photo=io.BytesIO(img_bytes), caption=text,
-                             reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.MARKDOWN)
+                             reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
     else:
         await bot.send_message(chat_id=chat_id, text=text,
-                               reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.MARKDOWN)
+                               reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
 
 
 async def auto_game_runner(context: ContextTypes.DEFAULT_TYPE, chat_id: int,
@@ -999,8 +994,8 @@ async def auto_game_runner(context: ContextTypes.DEFAULT_TYPE, chat_id: int,
         correct_text = q[q["correct"].lower()]
         await context.bot.send_message(
             chat_id,
-            f"⏰ Time up! Sahi jawab: *{q['correct']}) {correct_text}*",
-            parse_mode=ParseMode.MARKDOWN
+            f"⏰ <b>Time up!</b> Sahi jawab: <b>{q['correct']}) {h(correct_text)}</b>",
+            parse_mode=ParseMode.HTML
         )
         game["current"] += 1
         await asyncio.sleep(3)
@@ -1442,6 +1437,7 @@ async def post_init(application: Application):
     """Initialize database on startup."""
     await db.connect()
     await set_bot_commands(application)
+    await start_scheduler(application)
     print("✅ Database initialized. Bot is ready.")
 
 
@@ -1475,6 +1471,9 @@ if __name__ == "__main__":
     app.add_handler(
         CallbackQueryHandler(handle_answer, pattern=r"^ans_")
     )
+
+    # Universal pool + group scheduler
+    register_universal_handlers(app)
 
     # Conversation handlers
     app.add_handler(build_create_conversation_handler())
