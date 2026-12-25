@@ -27,6 +27,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 from config import OWNER_ID, QUIZ_CODE_PREFIX
 from database import db
+from card import html_question
 
 log = logging.getLogger("universal")
 
@@ -79,14 +80,11 @@ async def _is_group_admin(bot, chat_id: int, user_id: int) -> bool:
 #  POSTING + REVEALING
 # ═══════════════════════════════════════════════════════════════════
 
-def _question_html(exam: str, quiz_title: str, question_text: str) -> str:
-    return (
-        f"🎓 <b>{h(exam)}</b>  ·  <i>Quiz Time</i>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📘 <i>{h(quiz_title)}</i>\n\n"
-        f"❓ <b>{h(question_text)}</b>\n\n"
-        f"⏳ <b>{REVEAL_AFTER} sec</b> mein jawab dein. Ek hi baar mauka milega."
-    )
+def _question_html(exam: str, row, question_text: str) -> str:
+    footer = (f"⏳ <b>{REVEAL_AFTER} sec</b> mein jawab dein. Ek hi baar mauka milega.\n"
+              f"🏷 {h(exam)}")
+    return html_question(row["quiz_title"], row["quiz_topic"], row["quiz_category"],
+                         0, question_text, footer=footer).replace("<b>0. ", "<b>")
 
 
 async def _post_question(bot, chat_id: int, exam: str, row):
@@ -96,7 +94,7 @@ async def _post_question(bot, chat_id: int, exam: str, row):
             callback_data=f"uans_{row['id']}_{letter}")]
         for letter in LETTERS
     ])
-    text = _question_html(exam, row["quiz_title"], row["question_text"])
+    text = _question_html(exam, row, row["question_text"])
     if row["image_path"] and os.path.exists(row["image_path"]):
         async with aiofiles.open(row["image_path"], "rb") as f:
             data = await f.read()

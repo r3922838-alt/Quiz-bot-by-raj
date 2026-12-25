@@ -15,6 +15,7 @@ import uuid
 import aiofiles
 from telegram import Update
 from telegram.constants import ParseMode
+from card import poll_question, html_question
 from telegram.ext import ContextTypes
 
 log = logging.getLogger("native_polls")
@@ -40,12 +41,15 @@ def clamp_interval(seconds: int) -> int:
 
 
 async def start_native_game(app, chat_id: int, quiz_code: str, title: str,
-                            questions: list, interval: int, chat_data: dict) -> str:
+                            questions: list, interval: int, chat_data: dict,
+                            topic: str = "", category: str = "") -> str:
     gid = uuid.uuid4().hex[:8]
     game = {
         "chat_id": chat_id,
         "quiz_code": quiz_code,
         "title": title,
+        "topic": topic,
+        "category": category,
         "questions": questions,
         "total": len(questions),
         "interval": clamp_interval(interval),
@@ -86,12 +90,12 @@ async def _run(app, gid: str) -> None:
         for i, q in enumerate(game["questions"]):
             if game["stop"]:
                 return
-            head = f"🧠 Q{i + 1}/{total} {_bar(i, total)}"
-            question = f"{head}\n{q['question']}"
-            if len(question) > 300:  # Telegram poll limit: send long text as a message
+            question = poll_question(game["title"], game["topic"], game["category"], i + 1, q["question"])
+            if len(question) > 300 or "upar message" in question:  # poll limit: full card as a message
                 await bot.send_message(
-                    chat_id, f"<b>Q{i + 1}/{total}</b>\n{h(q['question'])}", parse_mode=ParseMode.HTML)
-                question = f"{head}\nUpar wala question dekhein 👆"
+                    chat_id,
+                    html_question(game["title"], game["topic"], game["category"], i + 1, q["question"]),
+                    parse_mode=ParseMode.HTML)
 
             if q.get("image_path") and os.path.exists(q["image_path"]):
                 async with aiofiles.open(q["image_path"], "rb") as f:
@@ -102,7 +106,7 @@ async def _run(app, gid: str) -> None:
             correct = "ABCD".index(q["correct"])
             msg = await bot.send_poll(
                 chat_id,
-                question=_cut(question, 300),
+                question=question,
                 options=options,
                 type="quiz",
                 correct_option_id=correct,

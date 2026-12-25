@@ -113,6 +113,7 @@ class DatabasePool:
 
         # ── Universal pool + group scheduler (migrations are idempotent) ──
         for stmt in (
+            "ALTER TABLE quizzes ADD COLUMN topic TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE quizzes ADD COLUMN exam TEXT",
             "ALTER TABLE quizzes ADD COLUMN description TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE quizzes ADD COLUMN is_universal INTEGER NOT NULL DEFAULT 0",
@@ -248,7 +249,7 @@ class DatabasePool:
         return f"{QUIZ_CODE_PREFIX}{suffix}"
 
     async def create_quiz(self, creator_id: int, category: str, title: str,
-                          questions: List[Dict], description: str = "") -> Optional[str]:
+                          questions: List[Dict], description: str = "", topic: str = "") -> Optional[str]:
         """
         Create a quiz with questions.
         Returns the quiz code or None if category invalid.
@@ -261,9 +262,9 @@ class DatabasePool:
         async with self._lock:
             cursor = self._conn.cursor()
             cursor.execute("""
-                INSERT INTO quizzes (quiz_code, creator_id, category, title, description)
-                VALUES (?, ?, ?, ?, ?)
-            """, (quiz_code, creator_id, category, title, description or ""))
+                INSERT INTO quizzes (quiz_code, creator_id, category, title, description, topic)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (quiz_code, creator_id, category, title, description or "", topic or ""))
 
             for q in questions:
                 cursor.execute("""
@@ -388,7 +389,7 @@ class DatabasePool:
     async def next_universal_question(self, exam: str, after_id: int) -> Optional[sqlite3.Row]:
         """Next question of the exam pool after after_id; wraps to the start when exhausted."""
         sql = """
-            SELECT qs.*, q.title AS quiz_title
+            SELECT qs.*, q.title AS quiz_title, q.topic AS quiz_topic, q.category AS quiz_category
             FROM questions qs
             JOIN quizzes q ON q.quiz_code = qs.quiz_code
             WHERE q.is_universal = 1 AND q.is_active = 1
@@ -406,7 +407,7 @@ class DatabasePool:
     async def get_question(self, question_id: int) -> Optional[sqlite3.Row]:
         cursor = self._conn.cursor()
         cursor.execute("""
-            SELECT qs.*, q.title AS quiz_title
+            SELECT qs.*, q.title AS quiz_title, q.topic AS quiz_topic, q.category AS quiz_category
             FROM questions qs JOIN quizzes q ON q.quiz_code = qs.quiz_code
             WHERE qs.id = ?
         """, (question_id,))

@@ -40,6 +40,15 @@ from native_polls import (
     start_native_game, stop_native_game, poll_answer_handler, DEFAULT_OPEN
 )
 from export_html import build_quiz_html, safe_filename
+from card import html_question
+
+def _row_get(row, key: str) -> str:
+    """Read an optional column from a sqlite row (old DBs may lack it)."""
+    try:
+        return row[key] or ""
+    except (KeyError, IndexError):
+        return ""
+
 from universal import (
     register_universal_handlers, start_scheduler, UNIVERSAL_BOT_COMMANDS
 )
@@ -926,7 +935,8 @@ async def handle_category_choice(update: Update, context: ContextTypes.DEFAULT_T
         return ConversationHandler.END
 
     # Save to database
-    quiz_code = await db.create_quiz(user_id, category, title, questions, description)
+    topic = session.get("topic") or ""
+    quiz_code = await db.create_quiz(user_id, category, title, questions, description, topic)
 
     if quiz_code:
         await query.edit_message_text(
@@ -1025,7 +1035,8 @@ async def play_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if len(args) > 1 and args[1].isdigit():
             interval = int(args[1])
         await start_native_game(context.application, chat.id, quiz_code,
-                                quiz["title"], shuffled, interval, context.chat_data)
+                                quiz["title"], shuffled, interval, context.chat_data,
+                                topic=_row_get(quiz, "topic"), category=quiz["category"])
         return
 
     # Initialize game state
@@ -1055,6 +1066,12 @@ async def send_question(update: Update, context: ContextTypes.DEFAULT_TYPE,
     total = len(questions)
     filled = round(((index + 1) / total) * 10)
     progress = "▰" * filled + "▱" * (10 - filled)
+    quiz = await db.get_quiz(quiz_code)
+    card_head = html_question(
+        quiz["title"] if quiz else "Quiz",
+        _row_get(quiz, "topic") if quiz else "",
+        quiz["category"] if quiz else "",
+        index + 1, q["question"])
 
     keyboard = [
         [InlineKeyboardButton(f"{letter}  ·  {q[letter.lower()][:40]}",
@@ -1062,9 +1079,8 @@ async def send_question(update: Update, context: ContextTypes.DEFAULT_TYPE,
         for letter in ("A", "B", "C", "D")
     ]
     text = (
-        f"🧠 <b>Question {index + 1} of {total}</b>\n"
-        f"{progress}\n\n"
-        f"❓ <b>{h(q['question'])}</b>\n\n"
+        f"{card_head}\n\n"
+        f"🧠 Question {index + 1} of {total}  {progress}\n"
         f"⏳ Ek option chuniye"
     )
 
