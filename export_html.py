@@ -3,6 +3,7 @@ Export a quiz as a single, self-contained, decorative HTML file.
 
 The file works offline (no external assets). Students get:
   - an intro screen with the quiz name, description and rules
+  - two colour themes (Violet / Ocean), remembered on the device
   - one question at a time, instant feedback, keyboard shortcuts (1-4 or A-D)
   - progress dots that show right / wrong / pending per question
   - a result screen with a score ring and a review of the wrong answers
@@ -17,68 +18,94 @@ _STYLE = """
 :root {
   --bg: #f5f2ff; --card: #ffffff; --ink: #1e1b3a; --muted: #6b6789;
   --brand: #6c4cf1; --brand2: #ff6fa5; --ok: #16a34a; --bad: #dc2626;
-  --line: #e7e3f7; --soft: #f1edff;
+  --line: #e7e3f7;
+  --soft: color-mix(in srgb, var(--brand) 9%, var(--card));
+  --grad: linear-gradient(135deg, var(--brand), var(--brand2));
+  --glow: color-mix(in srgb, var(--brand) 28%, transparent);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #0f0d1d; --card: #1a1733; --ink: #f1efff; --muted: #a9a4c9;
-    --line: #2d2950; --soft: #221e40;
+    --line: #2d2950;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0f0d1d; --card: #1a1733; --ink: #f1efff; --muted: #a9a4c9;
-  --line: #2d2950; --soft: #221e40;
+  --bg: #0f0d1d; --card: #1a1733; --ink: #f1efff; --muted: #a9a4c9; --line: #2d2950;
+}
+/* Palette 2: Ocean (brand colours only, so light and dark modes still work) */
+:root[data-palette="ocean"] {
+  --brand: #0a7ea4; --brand2: #14b8a6;
 }
 * { box-sizing: border-box; }
 body {
   margin: 0; background: var(--bg); color: var(--ink); min-height: 100vh;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.5;
+  transition: background .3s, color .3s;
 }
 .hero {
-  background: linear-gradient(135deg, var(--brand), var(--brand2));
-  color: #fff; padding: 40px 16px 64px; text-align: center; border-radius: 0 0 32px 32px;
-  position: relative; overflow: hidden;
+  background: var(--grad); color: #fff; padding: 40px 16px 66px; text-align: center;
+  border-radius: 0 0 32px 32px; position: relative; overflow: hidden;
 }
-.hero::after {
-  content: ""; position: absolute; inset: auto -60px -80px auto; width: 220px; height: 220px;
-  border-radius: 50%; background: rgba(255,255,255,.12);
+.hero::before, .hero::after {
+  content: ""; position: absolute; border-radius: 50%; background: rgba(255,255,255,.13);
+  pointer-events: none;
 }
+.hero::before { width: 260px; height: 260px; top: -120px; left: -80px; }
+.hero::after { width: 200px; height: 200px; bottom: -110px; right: -50px; }
+.hero > * { position: relative; z-index: 1; }
 .hero .badge {
   display: inline-block; font-size: 12px; letter-spacing: .08em; text-transform: uppercase;
-  background: rgba(255,255,255,.2); padding: 4px 12px; border-radius: 999px;
+  background: rgba(255,255,255,.22); padding: 4px 12px; border-radius: 999px;
 }
-.hero h1 { margin: 14px 0 8px; font-size: clamp(22px, 5vw, 34px); line-height: 1.2; }
-.hero .desc { margin: 0 auto; max-width: 560px; opacity: .95; font-size: 15px; }
-.hero .meta { margin-top: 10px; font-size: 13px; opacity: .85; }
+.hero h1 { margin: 14px 0 8px; font-size: clamp(24px, 5.5vw, 36px); line-height: 1.15; }
+.hero .desc { margin: 0 auto; max-width: 560px; opacity: .95; font-size: 15px; white-space: normal; }
+.hero .meta { margin-top: 12px; font-size: 13px; opacity: .9; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.hero .meta span { background: rgba(255,255,255,.18); padding: 3px 10px; border-radius: 999px; }
 .wrap { max-width: 720px; margin: -40px auto 0; padding: 0 16px 56px; position: relative; }
 .card {
-  background: var(--card); border: 1px solid var(--line); border-radius: 20px;
-  padding: 20px; margin-bottom: 16px; box-shadow: 0 8px 28px rgba(30,27,58,.07);
+  background: var(--card); border: 1px solid var(--line); border-radius: 22px;
+  padding: 22px; margin-bottom: 16px; box-shadow: 0 10px 30px rgba(20,18,40,.08);
 }
-.rules { display: grid; gap: 10px; margin: 14px 0 0; padding: 0; list-style: none; }
-.rules li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--muted); }
-.rules b { color: var(--ink); }
-.ico { flex: 0 0 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; background: var(--soft); }
+.intro-title { margin: 0 0 4px; font-size: 20px; }
+.muted { color: var(--muted); font-size: 14px; margin: 0; }
+.steps { display: grid; gap: 10px; margin: 18px 0 0; padding: 0; list-style: none; counter-reset: step; }
+.steps li {
+  display: flex; gap: 12px; align-items: center; font-size: 15px; color: var(--muted);
+  background: var(--soft); border-radius: 14px; padding: 10px 12px;
+}
+.steps li b { color: var(--ink); }
+.ico {
+  flex: 0 0 36px; height: 36px; border-radius: 11px; display: grid; place-items: center;
+  background: var(--card); font-size: 18px; box-shadow: 0 2px 6px rgba(0,0,0,.06);
+}
+.keys { display: inline-flex; gap: 4px; }
+kbd {
+  font: inherit; font-size: 12px; font-weight: 700; background: var(--card); color: var(--ink);
+  border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 1px 6px;
+}
 .btn {
   border: 0; cursor: pointer; font: inherit; font-weight: 700; font-size: 15px;
-  padding: 12px 18px; border-radius: 14px; background: linear-gradient(135deg, var(--brand), var(--brand2)); color: #fff;
-  box-shadow: 0 8px 20px rgba(108,76,241,.25); transition: transform .1s;
+  padding: 12px 20px; border-radius: 14px; background: var(--grad); color: #fff;
+  box-shadow: 0 8px 22px var(--glow); transition: transform .1s, opacity .2s;
 }
 .btn:hover { transform: translateY(-1px); }
 .btn:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; transform: none; }
 .btn.ghost { background: var(--card); color: var(--brand); border: 1px solid var(--line); box-shadow: none; }
-.btn.block { display: block; width: 100%; }
+.btn.small { padding: 8px 12px; font-size: 13px; border-radius: 11px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; align-items: center; margin-top: 18px; }
 .topbar {
   position: sticky; top: 0; z-index: 5; background: var(--card); border: 1px solid var(--line);
-  border-radius: 16px; padding: 12px 14px; margin-bottom: 14px; box-shadow: 0 6px 20px rgba(30,27,58,.08);
+  border-radius: 18px; padding: 12px 14px; margin-bottom: 14px; box-shadow: 0 8px 24px rgba(20,18,40,.09);
 }
 .topline { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
-.count { font-size: 13px; color: var(--muted); font-weight: 600; }
-.score-pill { font-weight: 800; color: var(--brand); white-space: nowrap; }
+.count { font-size: 13px; color: var(--muted); font-weight: 700; }
+.score-pill { font-weight: 800; color: var(--brand); white-space: nowrap; font-size: 14px; }
+.track { height: 8px; background: var(--line); border-radius: 999px; overflow: hidden; margin-top: 10px; }
+.track > div { height: 100%; width: 0; background: var(--grad); transition: width .3s; }
 .dots { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .dot {
-  width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--line); background: var(--soft);
-  font: inherit; font-size: 11px; font-weight: 700; color: var(--muted); cursor: pointer; padding: 0;
+  width: 28px; height: 28px; border-radius: 9px; border: 1px solid var(--line); background: var(--soft);
+  font: inherit; font-size: 11px; font-weight: 800; color: var(--muted); cursor: pointer; padding: 0;
 }
 .dot.cur { outline: 2px solid var(--brand); outline-offset: 1px; color: var(--ink); }
 .dot.right { background: var(--ok); border-color: var(--ok); color: #fff; }
@@ -89,7 +116,7 @@ body {
 .opt {
   display: flex; align-items: center; gap: 12px; text-align: left; width: 100%;
   background: var(--bg); border: 1px solid var(--line); color: var(--ink);
-  border-radius: 14px; padding: 12px 14px; font: inherit; cursor: pointer;
+  border-radius: 15px; padding: 12px 14px; font: inherit; cursor: pointer;
   transition: transform .1s, border-color .15s, background .15s;
 }
 .opt:hover:not([disabled]) { transform: translateY(-1px); border-color: var(--brand); }
@@ -98,31 +125,26 @@ body {
   background: var(--card); border: 1px solid var(--line); font-weight: 800; color: var(--brand);
 }
 .opt[disabled] { cursor: default; }
-.opt.right { border-color: var(--ok); background: rgba(22,163,74,.13); }
+.opt.right { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, var(--card)); }
 .opt.right .letter { background: var(--ok); color: #fff; border-color: var(--ok); }
-.opt.wrong { border-color: var(--bad); background: rgba(220,38,38,.12); }
+.opt.wrong { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 13%, var(--card)); }
 .opt.wrong .letter { background: var(--bad); color: #fff; border-color: var(--bad); }
 .feedback { margin-top: 12px; font-size: 15px; font-weight: 700; min-height: 22px; }
 .feedback.ok { color: var(--ok); } .feedback.bad { color: var(--bad); }
 .nav { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 16px; }
-.hint { font-size: 12px; color: var(--muted); }
-.ring-wrap { display: grid; place-items: center; padding: 8px 0 4px; }
-.ring {
-  width: 180px; height: 180px; border-radius: 50%; display: grid; place-items: center; position: relative;
-}
-.ring::before {
-  content: ""; position: absolute; inset: 14px; border-radius: 50%; background: var(--card);
-}
-.ring span { position: relative; font-size: 36px; font-weight: 900; color: var(--brand); }
-.ring small { display: block; font-size: 13px; font-weight: 600; color: var(--muted); text-align: center; }
-.result-title { text-align: center; font-size: 20px; font-weight: 800; margin: 6px 0 4px; }
-.result-sub { text-align: center; color: var(--muted); margin: 0 0 14px; }
-.review { display: grid; gap: 10px; margin-top: 10px; }
-.review .item { border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: var(--bg); }
+.hint { font-size: 12px; color: var(--muted); text-align: center; }
+.ring-wrap { display: grid; place-items: center; padding: 6px 0 4px; }
+.ring { width: 190px; height: 190px; border-radius: 50%; display: grid; place-items: center; position: relative; }
+.ring::before { content: ""; position: absolute; inset: 14px; border-radius: 50%; background: var(--card); }
+.ring span { position: relative; font-size: 38px; font-weight: 900; color: var(--brand); text-align: center; line-height: 1.1; }
+.ring small { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-top: 4px; }
+.result-title { text-align: center; font-size: 22px; font-weight: 800; margin: 8px 0 4px; }
+.result-sub { text-align: center; color: var(--muted); margin: 0; }
+.review { display: grid; gap: 10px; margin-top: 16px; }
+.review .item { border: 1px solid var(--line); border-radius: 15px; padding: 12px; background: var(--bg); }
 .review .q { font-weight: 650; font-size: 14px; white-space: pre-wrap; }
 .review .a { font-size: 13px; margin-top: 6px; }
 .review .a.no { color: var(--bad); } .review .a.yes { color: var(--ok); }
-.row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 14px; }
 .footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 26px; }
 .hidden { display: none !important; }
 .sheet { display: none; }
@@ -142,14 +164,37 @@ _SCRIPT = """
 (function () {
   var Q = JSON.parse(document.getElementById('quiz-data').textContent);
   var L = ['A', 'B', 'C', 'D'], K = ['a', 'b', 'c', 'd'];
+  var PALETTES = [
+    { id: 'violet', label: 'Violet' },
+    { id: 'ocean', label: 'Ocean' }
+  ];
   var idx = 0, answers = {}, $ = function (id) { return document.getElementById(id); };
 
   function esc(s) { var d = document.createElement('div'); d.textContent = String(s); return d.innerHTML; }
 
+  function getTheme() {
+    try { return localStorage.getItem('quiz-palette') || 'violet'; } catch (e) { return 'violet'; }
+  }
+  function setTheme(id) {
+    try { localStorage.setItem('quiz-palette', id); } catch (e) { /* private mode: keep it for this view only */ }
+    document.documentElement.setAttribute('data-palette', id);
+    var p = PALETTES.filter(function (x) { return x.id === id; })[0] || PALETTES[0];
+    document.querySelectorAll('.theme-btn').forEach(function (b) { b.textContent = '🎨 Theme: ' + p.label; });
+  }
+  function cycleTheme() {
+    var cur = getTheme(), i = PALETTES.map(function (x) { return x.id; }).indexOf(cur);
+    setTheme(PALETTES[(i + 1) % PALETTES.length].id);
+  }
+
   function show(screen) {
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     ['intro', 'quiz', 'result'].forEach(function (n) { $(n).classList.toggle('hidden', n !== screen); });
     $('topbar').classList.toggle('hidden', screen !== 'quiz');
     window.scrollTo(0, 0);
+  }
+
+  function correctCount() {
+    return Object.keys(answers).filter(function (i) { return answers[i] === Q[i].correct; }).length;
   }
 
   function dots() {
@@ -161,11 +206,10 @@ _SCRIPT = """
   }
 
   function renderQ() {
-    var q = Q[idx], done = answers[idx] !== undefined;
-    $('count').textContent = 'Question ' + (idx + 1) + ' / ' + Q.length;
-    $('score').textContent = 'Score ' + correctCount() + ' / ' + Object.keys(answers).length;
-    $('bar').style.width = (Object.keys(answers).length / Q.length * 100) + '%';
-    $('qno').textContent = 'Question ' + (idx + 1);
+    var q = Q[idx], done = answers[idx] !== undefined, answered = Object.keys(answers).length;
+    $('count').textContent = 'Question ' + (idx + 1) + ' of ' + Q.length;
+    $('score').textContent = 'Score ' + correctCount() + ' / ' + answered;
+    $('bar').style.width = (answered / Q.length * 100) + '%';
     $('qtext').textContent = q.question;
     $('opts').innerHTML = K.map(function (k, j) {
       var cls = 'opt';
@@ -178,16 +222,12 @@ _SCRIPT = """
     }).join('');
     var fb = $('feedback');
     if (!done) { fb.textContent = ''; fb.className = 'feedback'; }
-    else if (answers[idx] === q.correct) { fb.textContent = 'Sahi jawab! 🎉'; fb.className = 'feedback ok'; }
-    else { fb.textContent = 'Galat. Sahi jawab ' + q.correct + ' hai.'; fb.className = 'feedback bad'; }
+    else if (answers[idx] === q.correct) { fb.textContent = 'Correct! 🎉'; fb.className = 'feedback ok'; }
+    else { fb.textContent = 'Not quite. The correct answer is ' + q.correct + '.'; fb.className = 'feedback bad'; }
     $('prev').disabled = idx === 0;
-    $('next').textContent = idx === Q.length - 1 ? 'Result dekhein' : 'Next →';
+    $('next').textContent = idx === Q.length - 1 ? 'See result 🏁' : 'Next →';
     $('next').disabled = !done;
     dots();
-  }
-
-  function correctCount() {
-    return Object.keys(answers).filter(function (i) { return answers[i] === Q[i].correct; }).length;
   }
 
   function pick(letter) {
@@ -198,20 +238,20 @@ _SCRIPT = """
 
   function finish() {
     var c = correctCount(), pct = Math.round(c / Q.length * 100);
-    var msg = pct === 100 ? 'Perfect score! 🏆' : pct >= 60 ? 'Badhiya kiya! 👏' : 'Aur practice karo 💪';
+    var msg = pct === 100 ? 'Perfect score! 🏆' : pct >= 60 ? 'Well done! 👏' : 'Keep practising 💪';
     $('ring').style.background = 'conic-gradient(var(--brand) ' + pct + '%, var(--line) 0)';
-    $('ringText').innerHTML = pct + '%<small>' + c + ' / ' + Q.length + ' sahi</small>';
+    $('ringText').innerHTML = pct + '%<small>' + c + ' of ' + Q.length + ' correct</small>';
     $('resultTitle').textContent = msg;
-    $('resultSub').textContent = 'Aapne ' + Q.length + ' questions mein se ' + c + ' sahi kiye.';
+    $('resultSub').textContent = 'You got ' + c + ' out of ' + Q.length + ' right.';
     var wrong = Q.map(function (q, i) { return { q: q, i: i }; }).filter(function (x) {
       return answers[x.i] !== x.q.correct;
     });
     $('review').innerHTML = wrong.length ? wrong.map(function (x) {
-      var given = answers[x.i] ? x.q[K[L.indexOf(answers[x.i])]] : 'Chhoda gaya';
+      var given = answers[x.i] ? x.q[K[L.indexOf(answers[x.i])]] : 'Skipped';
       return '<div class="item"><div class="q">' + (x.i + 1) + '. ' + esc(x.q.question) + '</div>' +
-        '<div class="a no">Aapka jawab: ' + esc(given) + '</div>' +
-        '<div class="a yes">Sahi: ' + x.q.correct + ') ' + esc(x.q[K[L.indexOf(x.q.correct)]]) + '</div></div>';
-    }).join('') : '<p class="result-sub">Koi galat jawab nahi. Kamaal hai! ✨</p>';
+        '<div class="a no">Your answer: ' + esc(given) + '</div>' +
+        '<div class="a yes">Correct: ' + x.q.correct + ') ' + esc(x.q[K[L.indexOf(x.q.correct)]]) + '</div></div>';
+    }).join('') : '<p class="result-sub">No wrong answers. Flawless! ✨</p>';
     show('result');
   }
 
@@ -231,6 +271,7 @@ _SCRIPT = """
     }).join('');
   }
 
+  document.querySelectorAll('.theme-btn').forEach(function (b) { b.addEventListener('click', cycleTheme); });
   $('start').addEventListener('click', function () { idx = 0; answers = {}; show('quiz'); renderQ(); });
   $('prev').addEventListener('click', function () { if (idx > 0) { idx--; renderQ(); } });
   $('next').addEventListener('click', next);
@@ -248,7 +289,7 @@ _SCRIPT = """
   $('answersBtn').addEventListener('click', function () {
     var on = $('sheet').style.display === 'block';
     $('sheet').style.display = on ? 'none' : 'block';
-    $('answersBtn').textContent = on ? 'Answers' : 'Hide answers';
+    $('answersBtn').textContent = on ? 'Show answer sheet' : 'Hide answer sheet';
   });
 
   document.addEventListener('keydown', function (e) {
@@ -256,10 +297,14 @@ _SCRIPT = """
     var k = e.key.toUpperCase();
     if (['A', 'B', 'C', 'D'].indexOf(k) !== -1) pick(k);
     else if (k === '1' || k === '2' || k === '3' || k === '4') pick(L[+k - 1]);
-    else if (k === 'ENTER' || k === 'ARROWRIGHT') { if (answers[idx] !== undefined) next(); }
+    else if (k === 'ENTER' || k === 'ARROWRIGHT') {
+      e.preventDefault();
+      if (answers[idx] !== undefined) next();
+    }
     else if (k === 'ARROWLEFT') { if (idx > 0) { idx--; renderQ(); } }
   });
 
+  setTheme(getTheme());
   $('total').textContent = Q.length + ' questions';
   buildSheet();
   show('intro');
@@ -289,9 +334,10 @@ def build_quiz_html(title: str, category: str, quiz_code: str,
     safe_code = _esc(quiz_code)
     safe_desc = _esc(description).replace("\n", "<br>") if description else ""
     desc_html = f'<p class="desc">{safe_desc}</p>' if safe_desc else ""
+    n = len(payload)
 
     return f"""<!doctype html>
-<html lang="en">
+<html lang="en" data-palette="violet">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -303,42 +349,51 @@ def build_quiz_html(title: str, category: str, quiz_code: str,
   <span class="badge">{safe_cat}</span>
   <h1>{safe_title}</h1>
   {desc_html}
-  <div class="meta"><span id="total">{len(payload)} questions</span> · Code {safe_code} · {generated}</div>
+  <div class="meta">
+    <span id="total">{n} questions</span>
+    <span>Code {safe_code}</span>
+    <span>{generated}</span>
+  </div>
 </header>
 
 <main class="wrap">
   <section id="intro" class="card">
-    <h2 style="margin:0 0 4px">Shuru karne se pehle</h2>
-    <p class="hint" style="margin:0">Ek-ek question. Har jawab par turant feedback milega.</p>
-    <ul class="rules">
-      <li><span class="ico">👆</span><span>Option par <b>click</b> karein ya <b>1-4 / A-D</b> key dabayein.</span></li>
-      <li><span class="ico">➡️</span><span><b>Next</b> ya <b>Enter</b> se agle question par jayein.</span></li>
-      <li><span class="ico">🔵</span><span>Upar ke <b>dots</b> se kisi bhi question par ja sakte hain.</span></li>
-      <li><span class="ico">🖨️</span><span>Result ke baad <b>PDF</b> se print ya answer sheet save karein.</span></li>
-    </ul>
-    <div class="row"><button id="start" class="btn">Quiz shuru karein</button></div>
+    <h2 class="intro-title">Before you start</h2>
+    <p class="muted">One question at a time. You get instant feedback after every answer.</p>
+    <ol class="steps">
+      <li><span class="ico">👆</span><span><b>Pick an answer</b> by clicking an option, or press <span class="keys"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd></span> / <span class="keys"><kbd>A</kbd><kbd>B</kbd><kbd>C</kbd><kbd>D</kbd></span>.</span></li>
+      <li><span class="ico">➡️</span><span>Press <b>Next</b> or <kbd>Enter</kbd> to move on once you have answered.</span></li>
+      <li><span class="ico">🔵</span><span>Tap any numbered <b>dot</b> at the top to jump to that question.</span></li>
+      <li><span class="ico">🏁</span><span>At the end you will see your <b>score</b> and a review of the questions you missed.</span></li>
+      <li><span class="ico">🖨️</span><span>Use <b>PDF / Print</b> on the result screen to save a printable answer sheet.</span></li>
+    </ol>
+    <div class="row">
+      <button id="start" class="btn">Start quiz ✨</button>
+    </div>
+    <div class="row">
+      <button class="btn ghost small theme-btn">🎨 Theme</button>
+    </div>
   </section>
 
   <section id="quiz" class="hidden">
     <div id="topbar" class="topbar">
       <div class="topline">
-        <span id="count" class="count">Question 1 / {len(payload)}</span>
+        <span id="count" class="count">Question 1 of {n}</span>
         <span id="score" class="score-pill">Score 0 / 0</span>
+        <button class="btn ghost small theme-btn">🎨</button>
       </div>
-      <div style="height:8px;background:var(--line);border-radius:999px;overflow:hidden;margin-top:10px">
-        <div id="bar" style="height:100%;width:0;background:linear-gradient(90deg,var(--brand),var(--brand2));transition:width .3s"></div>
-      </div>
+      <div class="track"><div id="bar"></div></div>
       <div id="dots" class="dots"></div>
     </div>
     <article class="card">
-      <div id="qno" class="qno">Question 1</div>
+      <div class="qno">Question</div>
       <div id="qtext" class="qtext"></div>
       <div id="opts" class="opts"></div>
       <div id="feedback" class="feedback"></div>
       <div class="nav">
-        <button id="prev" class="btn ghost">← Prev</button>
-        <span class="hint">1-4 / A-D · Enter</span>
-        <button id="next" class="btn" disabled>Next →</button>
+        <button id="prev" class="btn ghost small">← Prev</button>
+        <span class="hint">1–4 or A–D · Enter</span>
+        <button id="next" class="btn small" disabled>Next →</button>
       </div>
     </article>
   </section>
@@ -349,10 +404,10 @@ def build_quiz_html(title: str, category: str, quiz_code: str,
       <div id="resultTitle" class="result-title"></div>
       <p id="resultSub" class="result-sub"></p>
       <div class="row">
-        <button id="reviewBtn" class="btn ghost">Galat jawab dekhein</button>
-        <button id="answersBtn" class="btn ghost no-print">Answers</button>
-        <button id="printBtn" class="btn ghost no-print">PDF / Print</button>
-        <button id="again" class="btn">Dobara khelein</button>
+        <button id="reviewBtn" class="btn ghost small no-print">Review wrong answers</button>
+        <button id="answersBtn" class="btn ghost small no-print">Show answer sheet</button>
+        <button id="printBtn" class="btn ghost small no-print">PDF / Print</button>
+        <button id="again" class="btn small">Play again 🔁</button>
       </div>
       <div id="review" class="review hidden"></div>
     </div>
