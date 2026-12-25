@@ -74,48 +74,54 @@ async def compress_image(image_bytes: bytes) -> bytes:
     return buf.getvalue()
 
 
+_Q_START = re.compile(r'^(?:Q\s*\d*\s*[:.)]|Question\s*\d*\s*[:.)-]|\d{1,3}\s*[.)])\s*(.*)$', re.I)
+_OPT_LINE = re.compile(r'^[\(\[]?([A-Da-d])[\)\].:]\s*(.*)$')
+_ANS_LINE = re.compile(r'^(?:Answer|Ans|Correct\s*(?:Answer|Option)?)\s*[:\-.]?\s*\(?([A-Da-d])\b', re.I)
+
+
 def parse_quiz_from_text(text: str) -> Optional[List[Dict]]:
     """
-    Parse loosely formatted quiz text into structured questions.
-    Expected format per question block:
-
-        Q: Question text?
-        A) Option A
-        B) Option B
-        C) Option C
-        D) Option D
-        Answer: A
+    Parse AI / manual quiz text. Accepts:
+        1. Question?            (or Q: Question? / Question 1: ...)
+        A) option  B) option  C) option  D) option
+        Answer: A               (or Ans: A / Correct Answer: A)
+    Questions may be separated by blank lines or not, and may use **bold** markers.
     """
-    questions = []
-    blocks = re.split(r'\n\s*\n', text.strip())
-    for block in blocks:
-        lines = [l.strip() for l in block.split('\n') if l.strip()]
-        q_text = None
-        options = {}
-        answer = None
-        for line in lines:
-            if re.match(r'^[Qq][:.]?\s*', line):
-                q_text = re.sub(r'^[Qq][:.]?\s*', '', line)
-            elif re.match(r'^[Aa][:.)]\s*', line):
-                options['A'] = re.sub(r'^[Aa][:.)]\s*', '', line)
-            elif re.match(r'^[Bb][:.)]\s*', line):
-                options['B'] = re.sub(r'^[Bb][:.)]\s*', '', line)
-            elif re.match(r'^[Cc][:.)]\s*', line):
-                options['C'] = re.sub(r'^[Cc][:.)]\s*', '', line)
-            elif re.match(r'^[Dd][:.)]\s*', line):
-                options['D'] = re.sub(r'^[Dd][:.)]\s*', '', line)
-            elif re.match(r'^[Aa]nswer\s*[:.]?\s*[A-Da-d]', line, re.I):
-                m = re.search(r'[A-Da-d]', line)
-                if m:
-                    answer = m.group(0).upper()
-        if q_text and len(options) == 4 and answer:
+    questions: List[Dict] = []
+    cur: Optional[Dict] = None
+
+    def flush():
+        if cur and cur["q"] and len(cur["opts"]) == 4 and cur["ans"] in cur["opts"]:
             questions.append({
-                "question": q_text,
-                "a": options['A'], "b": options['B'],
-                "c": options['C'], "d": options['D'],
-                "correct": answer
+                "question": cur["q"].strip(),
+                "a": cur["opts"]["A"], "b": cur["opts"]["B"],
+                "c": cur["opts"]["C"], "d": cur["opts"]["D"],
+                "correct": cur["ans"],
             })
-    return questions if questions else None
+
+    for raw in text.splitlines():
+        line = raw.replace("**", "").replace("`", "").strip()
+        if not line or line.startswith("```"):
+            continue
+        m = _Q_START.match(line)
+        if m and m.group(1).strip():
+            flush()
+            cur = {"q": m.group(1).strip(), "opts": {}, "ans": None}
+            continue
+        if cur is None:
+            continue
+        m = _ANS_LINE.match(line)
+        if m:
+            cur["ans"] = m.group(1).upper()
+            continue
+        m = _OPT_LINE.match(line)
+        if m and m.group(2).strip():
+            cur["opts"][m.group(1).upper()] = m.group(2).strip()
+            continue
+        if not cur["opts"]:  # continuation of a multi-line question
+            cur["q"] += " " + line
+    flush()
+    return questions or None
 
 
 def shuffle_quiz(questions: List[Dict]) -> List[Dict]:
@@ -369,28 +375,58 @@ AI_LANGS = {
 }
 
 
-def build_ai_prompt(topic: str, count: int, lang_label: str) -> str:
-    """Ready-to-copy prompt in the bot's Q/A/Answer format, sent in batches."""
+def build_ai_prompt(count: int, topic: Optional[str] = None, lang_label: str = "English") -> str:
+    """Ready-to-copy prompt in the numbered format. Topic is a placeholder when not given."""
+    topic_text = topic if topic else "[YOUR TOPIC]"
     batch = min(AI_BATCH_SIZE, count)
+    if count <= batch:
+        first_rule = f"1. Write ALL {count} questions now, then stop."
+        next_rule = ""
+    else:
+        first_rule = (f"1. In this reply write ONLY questions 1 to {batch}, then stop and wait "
+                      f"for my next message.")
+        next_rule = (f"2. When I type \"next\", continue with the next {batch} questions, numbered "
+                     f"continuously ({batch + 1} to {2 * batch}, then on), without repeating any earlier question.\n")
     return (
-        f'You are an expert quiz setter.\n'
-        f'Create {count} multiple-choice questions on the topic: "{topic}"\n'
-        f'Language of questions and options: {lang_label}\n\n'
-        f'Rules:\n'
-        f'- In this reply, give ONLY the first {batch} questions, then stop and wait.\n'
-        f'- When I type "next", give the next {batch} questions in the same format, '
-        f'without repeating any earlier question.\n'
-        f'- Keep going until {count} questions are given in total.\n'
-        f'- Every question must have exactly 4 options (A, B, C, D) and exactly one correct answer.\n'
-        f'- Use EXACTLY this format, with no extra text, no numbering, no markdown:\n\n'
-        f'Q: question text\n'
-        f'A) option A\n'
-        f'B) option B\n'
-        f'C) option C\n'
-        f'D) option D\n'
-        f'Answer: A\n\n'
-        f'- Leave one blank line between questions.'
+        "You are an expert exam question setter. Write accurate, clear, unambiguous multiple-choice questions.\n\n"
+        f"TOPIC: {topic_text}\n"
+        f"TOTAL QUESTIONS: {count}\n"
+        f"LANGUAGE: {lang_label}\n\n"
+        "STRICT RULES:\n"
+        f"{first_rule}\n"
+        f"{next_rule}"
+        "3. Every question has exactly 4 options: A), B), C), D). Exactly one option is correct.\n"
+        "4. Spread the correct answers evenly across A, B, C and D. Never use the same letter more than 3 times in a row.\n"
+        "5. Options are short, plausible and of similar length. Never write \"All of the above\" or \"None of the above\".\n"
+        "6. Facts must be correct. Stay strictly within the topic.\n"
+        "7. Plain text only: no bold, no headings, no explanations, no text before or after the questions.\n"
+        "8. Use this format exactly, with one blank line between questions:\n\n"
+        "1. Question text?\n"
+        "A) Option one\n"
+        "B) Option two\n"
+        "C) Option three\n"
+        "D) Option four\n"
+        "Answer: A\n\n"
+        "2. Next question text?\n"
+        "A) Option one\n"
+        "B) Option two\n"
+        "C) Option three\n"
+        "D) Option four\n"
+        "Answer: C\n\n"
+        "Start now."
     )
+
+
+def _paste_intro(prompt: str, manual: bool) -> str:
+    head = ("✏️ <b>Manual / AI Paste</b>\n"
+            "Prompt mein <b>[YOUR TOPIC]</b> ki jagah apna topic likhkar copy karein.\n\n"
+            if manual else
+            "✅ <b>Prompt ready</b>\n"
+            "Neeche wala prompt copy karke ChatGPT, Gemini ya Claude mein bhejein.\n\n")
+    return (head + f"<pre>{h(prompt)}</pre>\n"
+            "📥 AI ka jawab yahan paste karein (numbered format mein).\n"
+            "Limit aaye to AI ko <b>next</b> likhein, aur wo batch yahan paste karein.\n\n"
+            "Target poora hone par <b>Done</b> dabayein.")
 
 
 def _ai_session(user_id: int) -> dict:
@@ -420,7 +456,8 @@ async def create_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return ConversationHandler.END
 
     keyboard = [
-        [InlineKeyboardButton("🧠 AI Prompt Builder", callback_data="create_ai")],
+        [InlineKeyboardButton("🧠 AI Prompt Builder (topic bot lega)", callback_data="create_ai")],
+        [InlineKeyboardButton("✏️ Manual / AI Paste (topic aap likhenge)", callback_data="create_manual")],
         [InlineKeyboardButton("🖼 Image Quiz", callback_data="create_image")],
         [InlineKeyboardButton("❌ Cancel", callback_data="create_cancel")],
     ]
@@ -453,6 +490,17 @@ async def create_method_choice(update: Update, context: ContextTypes.DEFAULT_TYP
             parse_mode=ParseMode.HTML,
         )
         return AWAIT_AI_PROMPT
+
+    if query.data == "create_manual":
+        user_sessions[user_id] = {"method": "manual", "questions": [], "seen": set(), "topic": ""}
+        keyboard = [[InlineKeyboardButton(f"{n} questions", callback_data=f"mancnt_{n}")] for n in AI_COUNTS]
+        keyboard.append([InlineKeyboardButton("❌ Cancel", callback_data="aicancel")])
+        await query.edit_message_text(
+            "✏️ <b>Manual / AI Paste</b>\n\nKitne questions chahiye?",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode=ParseMode.HTML,
+        )
+        return AWAIT_AI_OPTIONS
 
     if query.data == "create_image":
         user_sessions[user_id] = {"method": "image"}
@@ -503,6 +551,15 @@ async def ai_option_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_sessions.pop(user_id, None)
         await query.edit_message_text("❌ Quiz creation cancelled.")
         return ConversationHandler.END
+
+    if query.data.startswith("mancnt_"):
+        count = int(query.data.split("_")[1])
+        session.update({"method": "manual", "topic": "", "count": count,
+                        "questions": session.get("questions", []), "seen": session.get("seen", set())})
+        prompt = build_ai_prompt(count)
+        await query.edit_message_text(_paste_intro(prompt, manual=True), parse_mode=ParseMode.HTML)
+        return AWAIT_AI_PASTE
+
     if "topic" not in session:
         await query.edit_message_text("Session khatam ho gaya. /create se dobara shuru karein.")
         return ConversationHandler.END
@@ -524,17 +581,9 @@ async def ai_option_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if query.data.startswith("ailang_"):
         lang_label = AI_LANGS.get(query.data.split("_", 1)[1], "English")
-        prompt = build_ai_prompt(session["topic"], session["count"], lang_label)
+        prompt = build_ai_prompt(session["count"], session["topic"], lang_label)
         session["lang_label"] = lang_label
-        await query.edit_message_text(
-            f"✅ <b>Prompt ready</b>\n"
-            f"Neeche wala prompt copy karke apne AI (ChatGPT, Gemini, Claude...) mein bhejein.\n\n"
-            f"<pre>{h(prompt)}</pre>\n"
-            f"📥 AI ka jawab yahan paste karein.\n"
-            f"Agar AI limit par ruk jaye, to AI ko <b>next</b> likhein aur wo batch yahan paste karein.\n\n"
-            f"Jab target poora ho ya aur nahi chahiye, <b>Done</b> dabayein.",
-            parse_mode=ParseMode.HTML,
-        )
+        await query.edit_message_text(_paste_intro(prompt, manual=False), parse_mode=ParseMode.HTML)
         return AWAIT_AI_PASTE
 
     return AWAIT_AI_OPTIONS
@@ -1472,7 +1521,7 @@ def build_create_conversation_handler() -> ConversationHandler:
                 MessageHandler(filters.TEXT & ~filters.COMMAND, handle_ai_topic),
             ],
             AWAIT_AI_OPTIONS: [
-                CallbackQueryHandler(ai_option_choice, pattern=r"^ai(cnt|lang)_|^aicancel$"),
+                CallbackQueryHandler(ai_option_choice, pattern=r"^(ai|man)cnt_|^ailang_|^aicancel$"),
             ],
             AWAIT_AI_PASTE: [
                 CallbackQueryHandler(ai_paste_buttons, pattern=r"^ai(done|reset|cancel)$"),
