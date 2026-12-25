@@ -38,6 +38,7 @@ from telegram.ext import PollAnswerHandler
 from native_polls import (
     start_native_game, stop_native_game, poll_answer_handler, DEFAULT_OPEN
 )
+from export_html import build_quiz_html, safe_filename
 from universal import (
     register_universal_handlers, start_scheduler, UNIVERSAL_BOT_COMMANDS
 )
@@ -83,6 +84,15 @@ _OPT_LINE = re.compile(r'^[\(\[]?([A-Da-d])[\)\].:]\s*(.*)$')
 _ANS_LINE = re.compile(r'^(?:Answer|Ans|Correct\s*(?:Answer|Option)?)\s*[:\-.]?\s*\(?([A-Da-d])\b', re.I)
 
 
+_INLINE_SPLIT = re.compile(r'\s+(?=(?:[\(\[]?[A-Da-d][\)\].:]\s)|(?:Answer|Ans|Correct\s*(?:Answer|Option)?)\s*[:\-.])', re.I)
+
+
+def _split_inline(line: str) -> List[str]:
+    """Split one-line formats like '1. Q? A) x B) y C) z D) w Answer: B' into separate lines."""
+    parts = _INLINE_SPLIT.split(line)
+    return [p.strip() for p in parts if p.strip()]
+
+
 def parse_quiz_from_text(text: str) -> Optional[List[Dict]]:
     """
     Parse AI / manual quiz text. Accepts:
@@ -103,8 +113,13 @@ def parse_quiz_from_text(text: str) -> Optional[List[Dict]]:
                 "correct": cur["ans"],
             })
 
+    lines: List[str] = []
     for raw in text.splitlines():
-        line = raw.replace("**", "").replace("`", "").strip()
+        clean = raw.replace("**", "").replace("`", "").strip()
+        clean = re.sub(r'\\([.)\]])', r'\1', clean)  # markdown-escaped "1\." -> "1."
+        lines.extend(_split_inline(clean))
+
+    for line in lines:
         if not line or line.startswith("```"):
             continue
         m = _Q_START.match(line)
@@ -293,6 +308,7 @@ async def set_bot_commands(application: Application):
         BotCommand("start", "Start the bot"),
         BotCommand("create", "Create a new quiz"),
         BotCommand("play", "Play a quiz by code"),
+        BotCommand("export", "Export a quiz as HTML file"),
         BotCommand("autoplay", "Timed auto quiz in group (admins)"),
         BotCommand("stopquiz", "Stop running auto quiz (admins)"),
         BotCommand("myquizzes", "Your created quizzes"),
@@ -840,7 +856,8 @@ async def handle_category_choice(update: Update, context: ContextTypes.DEFAULT_T
             f"📂 Category: {category}\n"
             f"❓ Questions: {len(questions)}\n\n"
             f"Share this code with others to play!\n"
-            f"Group admins: `/play {quiz_code}`",
+            f"Group admins: `/play {quiz_code}`\n"
+            f"HTML file ke liye: `/export {quiz_code}`",
             parse_mode=ParseMode.MARKDOWN
         )
     else:
@@ -1238,6 +1255,48 @@ async def autoplay_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     game["task"] = asyncio.create_task(
         auto_game_runner(context, chat.id, quiz_code, game_key, game))
+
+
+async def export_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/export <QuizCode> - send the quiz as a decorative, playable HTML file."""
+    if not await ensure_user(update, context):
+        return
+    user_id = update.effective_user.id
+    args = context.args
+    if not args:
+        await update.message.reply_text(
+            "Usage: /export <QuizCode>\nExample: /export QZ7A3B\n"
+            "Ek HTML file milegi jo browser mein khul kar khud quiz karne deti hai.")
+        return
+
+    quiz_code = args[0].strip().upper()
+    if not quiz_code.startswith(QUIZ_CODE_PREFIX):
+        quiz_code = f"{QUIZ_CODE_PREFIX}{quiz_code}"
+
+    quiz = await db.get_quiz(quiz_code)
+    if not quiz:
+        await update.message.reply_text(f"❌ Quiz {quiz_code} nahi mila.")
+        return
+    if quiz["creator_id"] != user_id and user_id != OWNER_ID:
+        await update.message.reply_text("⛔ Sirf quiz banane wale ya owner export kar sakte hain.")
+        return
+
+    rows = await db.get_quiz_questions(quiz_code)
+    if not rows:
+        await update.message.reply_text("❌ Is quiz mein koi question nahi hai.")
+        return
+    questions = [norm_question(r) for r in rows]
+    page = build_quiz_html(quiz["title"], quiz["category"], quiz_code, questions)
+    data = io.BytesIO(page.encode("utf-8"))
+    data.name = safe_filename(quiz_code)
+    await update.message.reply_document(
+        document=data,
+        filename=safe_filename(quiz_code),
+        caption=(f"📄 <b>{h(quiz['title'])}</b>\n"
+                 f"❓ {len(questions)} questions · {h(quiz_code)}\n"
+                 "File browser mein kholen aur khud quiz karein."),
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def stopquiz_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1639,6 +1698,7 @@ if __name__ == "__main__":
     app.add_handler(PollAnswerHandler(poll_answer_handler))
     app.add_handler(CommandHandler("autoplay", autoplay_command))
     app.add_handler(CommandHandler("stopquiz", stopquiz_command))
+    app.add_handler(CommandHandler("export", export_command))
 
     # Answer callback handler
     app.add_handler(
