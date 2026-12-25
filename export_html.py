@@ -45,8 +45,6 @@ _STYLE = """
 }
 .sw i { display: block; height: 36px; border-radius: 10px; margin-bottom: 7px; background: linear-gradient(135deg, var(--c1), var(--c2)); }
 .sw.on { border-color: var(--brand); box-shadow: 0 0 0 3px var(--glow); }
-.sw.locked { opacity: .55; }
-.lock-note { margin: 10px 0 0; font-size: 13px; color: var(--ink); background: var(--soft); border-radius: 12px; padding: 8px 12px; }
 .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 13px; padding: 3px; gap: 2px; }
 .seg button {
   border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 700;
@@ -203,17 +201,14 @@ _SCRIPT = """
   function saveSkin() {
     try { localStorage.setItem('quiz-skin', JSON.stringify(skin)); } catch (e) { /* private mode */ }
   }
-  function isLocked(id) { return !window.QUIZ_PREMIUM && (id === 'sunset' || id === 'forest'); }
   function applySkin() {
-    if (isLocked(skin.p)) skin.p = 'violet';
     var root = document.documentElement;
     root.setAttribute('data-palette', skin.p);
     if (skin.m === 'auto') root.removeAttribute('data-theme');
     else root.setAttribute('data-theme', skin.m);
     $('swatches').innerHTML = PALETTES.map(function (p) {
-      var locked = isLocked(p.id);
-      return '<button class="sw' + (p.id === skin.p ? ' on' : '') + (locked ? ' locked' : '') + '" data-p="' + p.id + '" style="--c1:' + p.c1 + ';--c2:' + p.c2 + '">' +
-        '<i></i>' + p.label + (locked ? ' 🔒' : '') + '</button>';
+      return '<button class="sw' + (p.id === skin.p ? ' on' : '') + '" data-p="' + p.id + '" style="--c1:' + p.c1 + ';--c2:' + p.c2 + '">' +
+        '<i></i>' + p.label + '</button>';
     }).join('');
     document.querySelectorAll('#mode button').forEach(function (b) {
       b.classList.toggle('on', b.getAttribute('data-m') === skin.m);
@@ -315,7 +310,6 @@ _SCRIPT = """
   $('skinBtn2').addEventListener('click', toggleSkin);
   $('swatches').addEventListener('click', function (e) {
     var b = e.target.closest('.sw'); if (!b) return;
-    if (isLocked(b.getAttribute('data-p'))) { $('lockNote').classList.remove('hidden'); return; }
     skin.p = b.getAttribute('data-p'); saveSkin(); applySkin();
   });
   document.querySelectorAll('#mode button').forEach(function (b) {
@@ -355,7 +349,6 @@ _SCRIPT = """
 
   loadSkin();
   applySkin();
-  if (!window.QUIZ_PREMIUM) $('lockNote').classList.remove('hidden');
   $('total').textContent = Q.length + ' questions';
   buildSheet();
   show('intro');
@@ -368,7 +361,7 @@ def _esc(value) -> str:
 
 
 def build_quiz_html(title: str, category: str, quiz_code: str,
-                    questions: List[Dict], description: str = "", premium: bool = False) -> str:
+                    questions: List[Dict], description: str = "") -> str:
     """Return one self-contained HTML document for the quiz."""
     payload = [
         {
@@ -385,9 +378,6 @@ def build_quiz_html(title: str, category: str, quiz_code: str,
     safe_code = _esc(quiz_code)
     safe_desc = _esc(description).replace("\n", "<br>") if description else ""
     desc_html = f'<p class="desc">{safe_desc}</p>' if safe_desc else ""
-    premium_badge = '<span class="badge">⭐ Premium</span>' if premium else ""
-    footer_text = (f"⭐ Premium file · Quiz Bot · {safe_code}" if premium
-                   else f"Made with Quiz Bot · {safe_code} · Telegram Premium unlocks all skins")
     n = len(payload)
 
     return f"""<!doctype html>
@@ -400,7 +390,7 @@ def build_quiz_html(title: str, category: str, quiz_code: str,
 </head>
 <body>
 <header class="hero">
-  <span class="badge">{safe_cat}</span>{premium_badge}
+  <span class="badge">{safe_cat}</span>
   <h1>{safe_title}</h1>
   {desc_html}
   <div class="meta">
@@ -476,15 +466,13 @@ def build_quiz_html(title: str, category: str, quiz_code: str,
     </div>
     <div id="swatches" class="swatches"></div>
     <p class="muted" style="margin:12px 0 0">Your choice is saved on this device.</p>
-    <p id="lockNote" class="lock-note hidden">🔒 Sunset and Forest are Telegram Premium skins. Get Telegram Premium to unlock them.</p>
   </section>
 
   <section id="sheet" class="sheet card" style="display:none"></section>
-  <p class="footer">{footer_text}</p>
+  <p class="footer">Made with Quiz Bot · {safe_code}</p>
 </main>
 
 <script type="application/json" id="quiz-data">{data_json}</script>
-<script>window.QUIZ_PREMIUM = {'true' if premium else 'false'};</script>
 <script>{_SCRIPT}</script>
 </body>
 </html>

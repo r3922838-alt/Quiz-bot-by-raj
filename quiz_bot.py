@@ -32,8 +32,7 @@ from telegram.constants import ParseMode
 from config import (
     BOT_TOKEN, ADMIN_PASSWORD, CATEGORIES, FREE_TRIAL_CREDITS,
     CREDIT_COST_PER_QUIZ, QUIZ_CODE_PREFIX, QUIZ_TIME_LIMIT_SECONDS,
-    IMAGE_MAX_WIDTH, IMAGE_QUALITY, UPLOAD_DIR, OWNER_ID,
-    PREMIUM_AI_MAX_QUESTIONS, PREMIUM_BONUS_CREDITS
+    IMAGE_MAX_WIDTH, IMAGE_QUALITY, UPLOAD_DIR, OWNER_ID
 )
 from database import db
 from telegram.ext import PollAnswerHandler
@@ -202,20 +201,11 @@ async def ensure_user(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
     if await db.is_banned(user.id):
         await update.effective_message.reply_text("⛔ You are banned from using this bot.")
         return False
-    granted = await db.sync_premium(user.id, bool(getattr(user, "is_premium", False)))
-    if granted and update.effective_message:
-        await update.effective_message.reply_text(
-            f"⭐ <b>Telegram Premium detect ho gaya!</b>\n"
-            f"Aapko <b>{PREMIUM_BONUS_CREDITS} bonus credits</b> mil gaye hain. "
-            "/premium se saare perks dekhein.",
-            parse_mode=ParseMode.HTML)
     return True
 
 
 async def require_credits(update: Update, user_id: int, cost: int = CREDIT_COST_PER_QUIZ) -> bool:
-    """Check and deduct a credit. Warns user if insufficient. Premium users pay nothing."""
-    if await db.is_premium(user_id):
-        return True
+    """Check and deduct a credit. Warns user if insufficient."""
     if await db.deduct_credit(user_id, cost):
         return True
     config = await db.get_admin_config()
@@ -320,7 +310,6 @@ async def set_bot_commands(application: Application):
         BotCommand("create", "Create a new quiz"),
         BotCommand("play", "Play a quiz by code"),
         BotCommand("export", "Export a quiz as HTML file"),
-        BotCommand("premium", "Telegram Premium perks"),
         BotCommand("autoplay", "Timed auto quiz in group (admins)"),
         BotCommand("stopquiz", "Stop running auto quiz (admins)"),
         BotCommand("myquizzes", "Your created quizzes"),
@@ -345,34 +334,11 @@ async def credits_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     user_id = update.effective_user.id
     bal = await db.get_user_credits(user_id)
-    if await db.is_premium(user_id):
-        status = "⭐ Telegram Premium: quiz creation mein credits nahi katenge."
-    else:
-        status = f"Each quiz creation costs {CREDIT_COST_PER_QUIZ} credit(s). /premium dekhein."
     await update.message.reply_text(
-        f"💰 *Your Credit Balance:* `{bal}`\n\n{status}",
+        f"💰 *Your Credit Balance:* `{bal}`\n\n"
+        f"Each quiz creation costs {CREDIT_COST_PER_QUIZ} credit(s).",
         parse_mode=ParseMode.MARKDOWN
     )
-
-
-async def premium_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Show Premium perks and whether this account currently has them."""
-    if not await ensure_user(update, context):
-        return
-    active = await db.is_premium(update.effective_user.id)
-    status = "⭐ <b>Active</b> on your account." if active else "Not detected on your account yet."
-    await update.message.reply_text(
-        "⭐ <b>Telegram Premium perks</b>\n\n"
-        f"Status: {status}\n\n"
-        f"• Quiz creation mein credits nahi katenge\n"
-        f"• One-time bonus: <b>{PREMIUM_BONUS_CREDITS} credits</b>\n"
-        f"• AI paste limit: <b>{PREMIUM_AI_MAX_QUESTIONS}</b> questions per quiz (free: 200)\n"
-        "• HTML file mein saare 4 skins: Violet, Ocean, Sunset, Forest\n"
-        "• HTML file par \"Made with Quiz Bot\" footer nahi\n"
-        "• Leaderboards mein ⭐ badge\n\n"
-        "Telegram Premium aap Telegram app se lete hain. Bot ko Premium "
-        "status Telegram se apne aap milta hai, bot khud Premium nahi bechta.",
-        parse_mode=ParseMode.HTML)
 
 
 async def my_quizzes(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -444,8 +410,7 @@ async def global_leaderboard(update: Update, context: ContextTypes.DEFAULT_TYPE)
     lines = ["🌍 *Global Leaderboard*\n"]
     for i, row in enumerate(top, 1):
         name = row['first_name'] or row['username'] or f"User{row['user_id']}"
-        star = "⭐ " if row['is_premium'] else ""
-        lines.append(f"{i}. {star}{name} — {row['total_correct']} correct ({row['total_quizzes_played']} quizzes)")
+        lines.append(f"{i}. {name} — {row['total_correct']} correct ({row['total_quizzes_played']} quizzes)")
     await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
 
 
@@ -680,10 +645,9 @@ async def ai_paste_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     questions = session["questions"]
     seen = session["seen"]
-    limit = PREMIUM_AI_MAX_QUESTIONS if await db.is_premium(user_id) else AI_MAX_QUESTIONS
     added = dupes = 0
     for q in parsed:
-        if len(questions) >= limit:
+        if len(questions) >= AI_MAX_QUESTIONS:
             break
         key = " ".join(q["question"].lower().split())
         if key in seen:
@@ -698,8 +662,8 @@ async def ai_paste_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = [f"✅ <b>+{added}</b> questions add hue  ·  Total: <b>{total}/{target}</b>"]
     if dupes:
         lines.append(f"♻️ {dupes} duplicate skip kiye")
-    if total >= limit:
-        lines.append(f"⚠️ Maximum {limit} questions ho gaye.")
+    if total >= AI_MAX_QUESTIONS:
+        lines.append(f"⚠️ Maximum {AI_MAX_QUESTIONS} questions ho gaye.")
     elif total >= target:
         lines.append("🎯 Target poora ho gaya!")
     else:
@@ -1388,8 +1352,7 @@ async def prepare_quiz_export(quiz_code: str, user_id: int):
         return "❌ Is quiz mein koi question nahi hai.", None
     questions = [norm_question(r) for r in rows]
     desc = quiz["description"] if "description" in quiz.keys() else ""
-    premium = await db.is_premium(user_id)
-    page = build_quiz_html(quiz["title"], quiz["category"], quiz_code, questions, desc or "", premium=premium)
+    page = build_quiz_html(quiz["title"], quiz["category"], quiz_code, questions, desc or "")
     caption = (f"📄 <b>{h(quiz['title'])}</b>\n"
                f"❓ {len(questions)} questions · {h(quiz_code)}\n"
                "File browser mein kholen aur khud quiz karein.")
@@ -1504,8 +1467,7 @@ async def quiz_leaderboard_command(update: Update, context: ContextTypes.DEFAULT
     lines = [f"🏆 *Leaderboard: `{quiz_code}`*\n"]
     for i, row in enumerate(top, 1):
         name = row['first_name'] or row['username'] or f"User{row['user_id']}"
-        star = "⭐ " if row['is_premium'] else ""
-        lines.append(f"{i}. {star}{name} — {row['score']}/{row['total']}")
+        lines.append(f"{i}. {name} — {row['score']}/{row['total']}")
     await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
 
 
@@ -1852,7 +1814,6 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("autoplay", autoplay_command))
     app.add_handler(CommandHandler("stopquiz", stopquiz_command))
     app.add_handler(CommandHandler("export", export_command))
-    app.add_handler(CommandHandler("premium", premium_command))
 
     # Answer callback handler
     app.add_handler(

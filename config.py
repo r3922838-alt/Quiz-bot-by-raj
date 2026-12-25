@@ -29,14 +29,6 @@ CATEGORIES = ["Science", "Arts", "Commerce", "General"]
 FREE_TRIAL_CREDITS = 20
 CREDIT_COST_PER_QUIZ = 1
 
-# ─── TELEGRAM PREMIUM PERKS ────────────────────────────────────────
-# The bot reads user.is_premium from Telegram on every interaction.
-# Users buy Telegram Premium in the Telegram app; the bot cannot sell it.
-PREMIUM_BONUS_CREDITS = 50             # one-time bonus when Premium is first detected
-PREMIUM_AI_MAX_QUESTIONS = 500         # AI paste cap per quiz (free: 200)
-FREE_EXPORT_SKINS = ["violet", "ocean"]
-PREMIUM_EXPORT_SKINS = ["violet", "ocean", "sunset", "forest"]
-
 # ─── QUIZ SETTINGS ─────────────────────────────────────────────────
 QUIZ_CODE_PREFIX = "#QZ"
 QUIZ_TIME_LIMIT_SECONDS = 30          # Seconds per question in group play

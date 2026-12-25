@@ -9,8 +9,7 @@ from datetime import datetime, timedelta
 import random
 import string
 
-from config import (DATABASE_PATH, FREE_TRIAL_CREDITS, CATEGORIES, QUIZ_CODE_PREFIX,
-                    PREMIUM_BONUS_CREDITS)
+from config import DATABASE_PATH, FREE_TRIAL_CREDITS, CATEGORIES, QUIZ_CODE_PREFIX
 
 
 class DatabasePool:
@@ -114,8 +113,6 @@ class DatabasePool:
 
         # ── Universal pool + group scheduler (migrations are idempotent) ──
         for stmt in (
-            "ALTER TABLE users ADD COLUMN is_premium INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE users ADD COLUMN premium_bonus_given INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE quizzes ADD COLUMN exam TEXT",
             "ALTER TABLE quizzes ADD COLUMN description TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE quizzes ADD COLUMN is_universal INTEGER NOT NULL DEFAULT 0",
@@ -320,34 +317,10 @@ class DatabasePool:
             """, (score, user_id))
             self._conn.commit()
 
-    async def sync_premium(self, user_id: int, is_premium: bool) -> bool:
-        """Store the Telegram Premium flag. Returns True only the first time Premium is seen."""
-        async with self._lock:
-            cursor = self._conn.cursor()
-            cursor.execute("SELECT premium_bonus_given FROM users WHERE user_id = ?", (user_id,))
-            row = cursor.fetchone()
-            if row is None:
-                return False
-            cursor.execute("UPDATE users SET is_premium = ? WHERE user_id = ?",
-                           (1 if is_premium else 0, user_id))
-            granted = False
-            if is_premium and not row["premium_bonus_given"]:
-                cursor.execute("""UPDATE users SET credits = credits + ?, premium_bonus_given = 1
-                                  WHERE user_id = ?""", (PREMIUM_BONUS_CREDITS, user_id))
-                granted = True
-            self._conn.commit()
-            return granted
-
-    async def is_premium(self, user_id: int) -> bool:
-        cursor = self._conn.cursor()
-        cursor.execute("SELECT is_premium FROM users WHERE user_id = ?", (user_id,))
-        row = cursor.fetchone()
-        return bool(row and row["is_premium"])
-
     async def get_leaderboard(self, quiz_code: str, limit: int = 10) -> List[sqlite3.Row]:
         cursor = self._conn.cursor()
         cursor.execute("""
-            SELECT s.user_id, u.username, u.first_name, u.is_premium, s.score, s.total, s.played_at
+            SELECT s.user_id, u.username, u.first_name, s.score, s.total, s.played_at
             FROM scores s
             JOIN users u ON u.user_id = s.user_id
             WHERE s.quiz_code = ?
@@ -359,7 +332,7 @@ class DatabasePool:
     async def get_global_leaderboard(self, limit: int = 10) -> List[sqlite3.Row]:
         cursor = self._conn.cursor()
         cursor.execute("""
-            SELECT user_id, username, first_name, is_premium,
+            SELECT user_id, username, first_name,
                    total_quizzes_played, total_correct
             FROM users
             WHERE total_quizzes_played > 0
