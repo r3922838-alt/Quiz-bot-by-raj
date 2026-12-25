@@ -12,6 +12,7 @@ import os
 import re
 import random
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import List, Dict, Optional
 from datetime import datetime
@@ -41,6 +42,11 @@ from native_polls import (
 )
 from export_html import build_quiz_html, safe_filename
 from card import html_question
+
+log = logging.getLogger("quiz_bot")
+import exams as EX
+from ai_gen import generate_chapter_questions, AIError
+from config import ANTHROPIC_API_KEY, AI_MODEL
 
 def _row_get(row, key: str) -> str:
     """Read an optional column from a sqlite row (old DBs may lack it)."""
@@ -1764,6 +1770,182 @@ def build_create_conversation_handler() -> ConversationHandler:
     )
 
 
+
+# ═══════════════════════════════════════════════════════════════════
+#  /GENERATE - OWNER: CHAPTER-WISE QUESTIONS WITH AI (button driven)
+# ═══════════════════════════════════════════════════════════════════
+
+GEN_EXAM, GEN_LEVEL, GEN_SUBJECT, GEN_CUSTOM_SUBJECT, GEN_CHAPTER, GEN_COUNT = range(100, 106)
+GEN_COUNTS = [10, 20, 30, 50]
+
+
+async def generate_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Ye command sirf owner ke liye hai.")
+        return ConversationHandler.END
+    if not ANTHROPIC_API_KEY:
+        await update.message.reply_text(
+            "⚠️ AI key set nahi hai. Server ke .env mein <code>ANTHROPIC_API_KEY</code> daal kar "
+            "service restart karein. Tab tak quiz manual paste se banayein.",
+            parse_mode=ParseMode.HTML)
+        return ConversationHandler.END
+    context.user_data.clear()
+    keyboard = [[InlineKeyboardButton(EX.EXAMS[k]["name"], callback_data=f"gen_ex_{k}")]
+                for k in EX.exam_keys()]
+    keyboard.append([InlineKeyboardButton("❌ Cancel", callback_data="gen_cancel")])
+    await update.message.reply_text(
+        "🤖 <b>Chapter-wise quiz generator</b>\nPehle exam chuniye:",
+        parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard))
+    return GEN_EXAM
+
+
+async def gen_cancel_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.callback_query.answer()
+    context.user_data.clear()
+    await update.callback_query.edit_message_text("❌ Generator band kar diya.")
+    return ConversationHandler.END
+
+
+async def gen_pick_exam(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    key = query.data.replace("gen_ex_", "", 1)
+    context.user_data["gen_exam"] = key
+    lvls = EX.levels(key)
+    keyboard = [[InlineKeyboardButton(lv, callback_data=f"gen_lv_{i}")] for i, lv in enumerate(lvls)]
+    await query.edit_message_text(
+        f"📘 <b>{h(EX.EXAMS[key]['name'])}</b>\nLevel chuniye:",
+        parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard))
+    return GEN_LEVEL
+
+
+async def gen_pick_level(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    key = context.user_data["gen_exam"]
+    level = EX.levels(key)[int(query.data.replace("gen_lv_", "", 1))]
+    context.user_data["gen_level"] = level
+    subs = EX.subjects(key, level)
+    if not subs:
+        await query.edit_message_text(
+            f"📗 <b>{h(EX.label(key, level))}</b>\nSubject type karein (jaise: Auditing):",
+            parse_mode=ParseMode.HTML)
+        return GEN_CUSTOM_SUBJECT
+    keyboard = [[InlineKeyboardButton(sb[:60], callback_data=f"gen_sb_{i}")] for i, sb in enumerate(subs)]
+    keyboard.append([InlineKeyboardButton("✏️ Custom subject", callback_data="gen_sbc")])
+    await query.edit_message_text(
+        f"📗 <b>{h(EX.label(key, level))}</b>\nSubject chuniye:",
+        parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard))
+    return GEN_SUBJECT
+
+
+async def gen_pick_subject(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    if query.data == "gen_sbc":
+        await query.edit_message_text("✏️ Subject type karein:")
+        return GEN_CUSTOM_SUBJECT
+    key, level = context.user_data["gen_exam"], context.user_data["gen_level"]
+    subject = EX.subjects(key, level)[int(query.data.replace("gen_sb_", "", 1))]
+    context.user_data["gen_subject"] = subject
+    await query.edit_message_text(
+        f"📙 <b>{h(subject)}</b>\nAb <b>chapter ka naam</b> type karein "
+        "(jaise: Business Cycles):", parse_mode=ParseMode.HTML)
+    return GEN_CHAPTER
+
+
+async def gen_custom_subject(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["gen_subject"] = (update.message.text or "").strip()[:80]
+    await update.message.reply_text(
+        "Ab <b>chapter ka naam</b> type karein (jaise: Business Cycles):", parse_mode=ParseMode.HTML)
+    return GEN_CHAPTER
+
+
+async def gen_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chapter = (update.message.text or "").strip()[:80]
+    if not chapter:
+        await update.message.reply_text("Chapter ka naam type karein.")
+        return GEN_CHAPTER
+    context.user_data["gen_chapter"] = chapter
+    keyboard = [[InlineKeyboardButton(f"{n} questions", callback_data=f"gen_n_{n}")] for n in GEN_COUNTS]
+    keyboard.append([InlineKeyboardButton("❌ Cancel", callback_data="gen_cancel")])
+    await update.message.reply_text(
+        f"📝 Chapter: <b>{h(chapter)}</b>\nKitne questions banayein?",
+        parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard))
+    return GEN_COUNT
+
+
+async def gen_count(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    count = int(query.data.replace("gen_n_", "", 1))
+    ud = context.user_data
+    key, level = ud["gen_exam"], ud["gen_level"]
+    subject, chapter = ud["gen_subject"], ud["gen_chapter"]
+    exam_name = EX.EXAMS[key]["name"]
+    await query.edit_message_text(f"⏳ {count} questions bana raha hoon… ({h(chapter)})", parse_mode=ParseMode.HTML)
+
+    try:
+        raw = await generate_chapter_questions(exam_name, level, subject, chapter, count,
+                                               ANTHROPIC_API_KEY, AI_MODEL)
+    except AIError as e:
+        await query.message.reply_text(f"❌ {h(str(e))}", parse_mode=ParseMode.HTML)
+        ud.clear()
+        return ConversationHandler.END
+    except Exception:
+        log.exception("generation failed")
+        await query.message.reply_text("❌ AI call fail ho gaya. Thodi der baad dobara try karein.")
+        ud.clear()
+        return ConversationHandler.END
+
+    questions = parse_quiz_from_text(raw) or []
+    if not questions:
+        await query.message.reply_text("❌ AI ka jawab samajh nahi aaya. Dobara try karein.")
+        ud.clear()
+        return ConversationHandler.END
+
+    pool = EX.label(key, level)
+    title = pool
+    quiz_code = await db.create_quiz(
+        OWNER_ID, EX.category_for(key), title, questions[:count],
+        description=subject, topic=chapter)
+    if not quiz_code:
+        await query.message.reply_text("❌ Quiz save nahi hua.")
+        ud.clear()
+        return ConversationHandler.END
+    await db.set_universal(quiz_code, pool)
+    ud.clear()
+    await query.message.reply_text(
+        f"✅ <b>Ho gaya!</b>\n"
+        f"📌 Code: <code>{h(quiz_code)}</code>\n"
+        f"🎓 Pool: <b>{h(pool)}</b>\n"
+        f"📙 {h(subject)} → <i>{h(chapter)}</i>\n"
+        f"❓ {min(len(questions), count)} questions\n\n"
+        "Group ke /schedule mein ye pool chun kar auto quiz chala sakte hain.",
+        parse_mode=ParseMode.HTML)
+    return ConversationHandler.END
+
+
+def build_generate_conversation_handler() -> ConversationHandler:
+    return ConversationHandler(
+        entry_points=[CommandHandler("generate", generate_start)],
+        states={
+            GEN_EXAM: [CallbackQueryHandler(gen_pick_exam, pattern=r"^gen_ex_"),
+                       CallbackQueryHandler(gen_cancel_cb, pattern=r"^gen_cancel$")],
+            GEN_LEVEL: [CallbackQueryHandler(gen_pick_level, pattern=r"^gen_lv_")],
+            GEN_SUBJECT: [CallbackQueryHandler(gen_pick_subject, pattern=r"^gen_(sb_|sbc)")],
+            GEN_CUSTOM_SUBJECT: [MessageHandler(filters.TEXT & ~filters.COMMAND, gen_custom_subject),
+                                 CallbackQueryHandler(gen_pick_subject, pattern=r"^gen_(sb_|sbc)")],
+            GEN_CHAPTER: [MessageHandler(filters.TEXT & ~filters.COMMAND, gen_chapter)],
+            GEN_COUNT: [CallbackQueryHandler(gen_count, pattern=r"^gen_n_"),
+                        CallbackQueryHandler(gen_cancel_cb, pattern=r"^gen_cancel$")],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+        name="generate_quiz",
+        persistent=False,
+    )
+
+
 def build_admin_conversation_handler() -> ConversationHandler:
     """Build the admin panel conversation handler."""
     return ConversationHandler(
@@ -1841,6 +2023,7 @@ if __name__ == "__main__":
     # Conversation handlers
     app.add_handler(build_create_conversation_handler())
     app.add_handler(build_admin_conversation_handler())
+    app.add_handler(build_generate_conversation_handler())
 
     print("🚀 Quiz Bot is running...")
     app.run_polling(drop_pending_updates=True)

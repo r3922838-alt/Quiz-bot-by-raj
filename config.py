@@ -25,6 +25,10 @@ DATABASE_PATH = os.getenv("DATABASE_PATH", "quiz_bot.db")
 # ─── CATEGORIES ────────────────────────────────────────────────────
 CATEGORIES = ["Science", "Arts", "Commerce", "General"]
 
+# ─── AI QUESTION GENERATION (optional, owner only) ────────────────
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
+AI_MODEL = os.getenv("AI_MODEL", "claude-haiku-5-5").strip()
+
 # ─── CREDITS / MONETIZATION ────────────────────────────────────────
 FREE_TRIAL_CREDITS = 20
 CREDIT_COST_PER_QUIZ = 1
