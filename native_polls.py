@@ -61,25 +61,37 @@ async def start_native_game(app, chat_id: int, quiz_code: str, title: str,
     return gid
 
 
+def _bar(done: int, total: int, width: int = 10) -> str:
+    """Progress bar like ▰▰▰▱▱▱▱▱▱▱."""
+    total = max(total, 1)
+    filled = min(width, round(done / total * width))
+    return "▰" * filled + "▱" * (width - filled)
+
+
 async def _run(app, gid: str) -> None:
     game = app.bot_data[NATIVE_GAMES][gid]
     bot, chat_id, total = app.bot, game["chat_id"], game["total"]
     try:
         await bot.send_message(
             chat_id,
-            f"🎯 <b>{h(game['title'])}</b> shuru!\n"
-            f"❓ {total} questions · har question <b>{game['interval']} sec</b> ke liye open rahega.",
+            "🎯 <b>QUIZ TIME</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"📘 <b>{h(game['title'])}</b>\n"
+            f"❓ {total} questions  ·  ⏱ {game['interval']} sec each\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "🔥 Taiyar ho jaiye! Har poll par <b>apna jawab</b> chunein.",
             parse_mode=ParseMode.HTML)
         await SLEEP(2)
 
         for i, q in enumerate(game["questions"]):
             if game["stop"]:
                 return
-            question = f"Q{i + 1}/{total}: {q['question']}"
+            head = f"🧠 Q{i + 1}/{total} {_bar(i, total)}"
+            question = f"{head}\n{q['question']}"
             if len(question) > 300:  # Telegram poll limit: send long text as a message
                 await bot.send_message(
                     chat_id, f"<b>Q{i + 1}/{total}</b>\n{h(q['question'])}", parse_mode=ParseMode.HTML)
-                question = f"Q{i + 1}/{total}: upar wala question dekhein"
+                question = f"{head}\nUpar wala question dekhein 👆"
 
             if q.get("image_path") and os.path.exists(q["image_path"]):
                 async with aiofiles.open(q["image_path"], "rb") as f:
@@ -119,14 +131,26 @@ async def _finish(app, gid: str, stopped: bool) -> None:
     game["chat_data"].pop("native_running", None)
 
     ranking = sorted(game["scores"].values(), key=lambda r: (-r["correct"], r["attempts"]))
+    total = max(game["total"], 1)
     medals = ["🥇", "🥈", "🥉"]
-    head = "🛑 <b>Quiz rok diya gaya</b>" if stopped else "🏁 <b>Quiz Over!</b>"
+    if stopped:
+        head = "🛑 <b>Quiz rok diya gaya</b>"
+    else:
+        head = "🏁 <b>Quiz Over!</b>"
     lines = [head, f"📘 <i>{h(game['title'])}</i>", "━━━━━━━━━━━━━━━━━━━━"]
     if not ranking:
-        lines.append("Kisi ne bhi jawab nahi diya.")
-    for i, r in enumerate(ranking):
-        medal = medals[i] if i < 3 else f"{i + 1}."
-        lines.append(f"{medal} {h(r['name'])} — <b>{r['correct']}/{game['total']}</b>")
+        lines.append("😶 Kisi ne bhi jawab nahi diya. Agli baar try karein!")
+    else:
+        top = ranking[0]
+        lines.append(f"👑 Winner: <b>{h(top['name'])}</b> — {top['correct']}/{total} sahi")
+        lines.append("")
+        for i, r in enumerate(ranking[:10]):
+            medal = medals[i] if i < 3 else f"<b>{i + 1}.</b>"
+            acc = round(r["correct"] / total * 100)
+            lines.append(f"{medal} {h(r['name'])}")
+            lines.append(f"    {_bar(r['correct'], total)}  {r['correct']}/{total} · {acc}%")
+    lines += ["", "━━━━━━━━━━━━━━━━━━━━",
+              f"🔁 Phir khelna hai? <code>/play {h(game['quiz_code'])}</code>"]
     try:
         await app.bot.send_message(game["chat_id"], "\n".join(lines), parse_mode=ParseMode.HTML)
     except Exception:
