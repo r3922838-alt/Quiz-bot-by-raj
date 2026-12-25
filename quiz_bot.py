@@ -34,6 +34,10 @@ from config import (
     IMAGE_MAX_WIDTH, IMAGE_QUALITY, UPLOAD_DIR, OWNER_ID
 )
 from database import db
+from telegram.ext import PollAnswerHandler
+from native_polls import (
+    start_native_game, stop_native_game, poll_answer_handler, DEFAULT_OPEN
+)
 from universal import (
     register_universal_handlers, start_scheduler, UNIVERSAL_BOT_COMMANDS
 )
@@ -911,6 +915,19 @@ async def play_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE):
     shuffled = shuffle_quiz([norm_question(q) for q in questions])
     await db.increment_play_count(quiz_code)
 
+    # Groups: send each question as a native Telegram quiz poll
+    if chat.type in ("group", "supergroup"):
+        if context.chat_data.get("native_running"):
+            await update.message.reply_text(
+                "⚠️ Is group mein ek quiz pehle se chal raha hai. /stopquiz se rokein.")
+            return
+        interval = DEFAULT_OPEN
+        if len(args) > 1 and args[1].isdigit():
+            interval = int(args[1])
+        await start_native_game(context.application, chat.id, quiz_code,
+                                quiz["title"], shuffled, interval, context.chat_data)
+        return
+
     # Initialize game state
     game_key = f"game_{chat.id}_{quiz_code}"
     context.chat_data[game_key] = {
@@ -1227,6 +1244,17 @@ async def stopquiz_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/stopquiz - group admins stop the running auto quiz and show scores."""
     chat = update.effective_chat
     user_id = update.effective_user.id
+    if context.chat_data.get("native_running"):
+        try:
+            member = await chat.get_member(user_id)
+            if not (is_admin_or_owner(member) or user_id == OWNER_ID):
+                await update.message.reply_text("⛔ Sirf group admins ise rok sakte hain.")
+                return
+        except Exception:
+            await update.message.reply_text("⛔ Permission check failed.")
+            return
+        await stop_native_game(context.application, chat.id, context.chat_data)
+        return
     running_key = f"auto_running_{chat.id}"
     game_key = context.chat_data.get(running_key)
     if not game_key:
@@ -1608,6 +1636,7 @@ if __name__ == "__main__":
 
     # Play command
     app.add_handler(CommandHandler("play", play_quiz))
+    app.add_handler(PollAnswerHandler(poll_answer_handler))
     app.add_handler(CommandHandler("autoplay", autoplay_command))
     app.add_handler(CommandHandler("stopquiz", stopquiz_command))
 
