@@ -12,6 +12,7 @@ import os
 import re
 import random
 import asyncio
+from types import SimpleNamespace
 from typing import List, Dict, Optional
 from datetime import datetime
 
@@ -341,7 +342,7 @@ async def credits_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def my_quizzes(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """List quizzes created by the user."""
+    """List quizzes created by the user, with Play and HTML buttons."""
     if not await ensure_user(update, context):
         return
     user_id = update.effective_user.id
@@ -349,10 +350,31 @@ async def my_quizzes(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not quizzes:
         await update.message.reply_text("You haven't created any quizzes yet. Use /create to start!")
         return
-    lines = ["📚 *Your Quizzes:*\n"]
-    for q in quizzes[:15]:
-        lines.append(f"`{q['quiz_code']}` — {q['title']} ({q['category']}) — {q['play_count']} plays")
-    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
+    lines = ["📚 <b>Your Quizzes</b>\n"]
+    keyboard = []
+    for q in quizzes[:10]:
+        lines.append(f"<code>{h(q['quiz_code'])}</code> · {h(q['title'])} "
+                     f"({h(q['category'])}) · {q['play_count']} plays")
+        keyboard.append([
+            InlineKeyboardButton("▶ Play", callback_data=f"qz_play_{q['quiz_code']}"),
+            InlineKeyboardButton("📄 HTML", callback_data=f"qz_exp_{q['quiz_code']}"),
+        ])
+    await update.message.reply_text(
+        "\n".join(lines), parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+async def quiz_picker(update: Update, context: ContextTypes.DEFAULT_TYPE, action: str, title: str) -> None:
+    """Show the user's quizzes as buttons, for commands that were sent without a code."""
+    quizzes = await db.get_user_quizzes(update.effective_user.id)
+    if not quizzes:
+        await update.message.reply_text("Aapka koi quiz nahi hai. Pehle /create se banayein.")
+        return
+    keyboard = [[InlineKeyboardButton(f"{q['title'][:40]} · {q['quiz_code']}",
+                                      callback_data=f"qz_{action}_{q['quiz_code']}")]
+                for q in quizzes[:10]]
+    await update.message.reply_text(title, parse_mode=ParseMode.HTML,
+                                    reply_markup=InlineKeyboardMarkup(keyboard))
 
 
 async def my_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -953,6 +975,9 @@ async def play_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args
 
     if not args:
+        if chat.type == "private":
+            await quiz_picker(update, context, "play", "🎮 Kaunsa quiz khelna hai?")
+            return
         await update.message.reply_text("Usage: `/play <QuizCode>`\nExample: `/play #QZ7A3B`", parse_mode=ParseMode.MARKDOWN)
         return
 
@@ -1315,47 +1340,69 @@ async def autoplay_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         auto_game_runner(context, chat.id, quiz_code, game_key, game))
 
 
-async def export_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/export <QuizCode> - send the quiz as a decorative, playable HTML file."""
-    if not await ensure_user(update, context):
-        return
-    user_id = update.effective_user.id
-    args = context.args
-    if not args:
-        await update.message.reply_text(
-            "Usage: /export <QuizCode>\nExample: /export QZ7A3B\n"
-            "Ek HTML file milegi jo browser mein khul kar khud quiz karne deti hai.")
-        return
-
-    quiz_code = args[0].strip().upper()
-    if not quiz_code.startswith(QUIZ_CODE_PREFIX):
-        quiz_code = f"{QUIZ_CODE_PREFIX}{quiz_code}"
-
+async def prepare_quiz_export(quiz_code: str, user_id: int):
+    """Return (error_html, None) or (None, (html_bytes, filename, caption))."""
     quiz = await db.get_quiz(quiz_code)
     if not quiz:
-        await update.message.reply_text(f"❌ Quiz {quiz_code} nahi mila.")
-        return
+        return f"❌ Quiz {h(quiz_code)} nahi mila.", None
     if quiz["creator_id"] != user_id and user_id != OWNER_ID:
-        await update.message.reply_text("⛔ Sirf quiz banane wale ya owner export kar sakte hain.")
-        return
-
+        return "⛔ Sirf quiz banane wale ya owner export kar sakte hain.", None
     rows = await db.get_quiz_questions(quiz_code)
     if not rows:
-        await update.message.reply_text("❌ Is quiz mein koi question nahi hai.")
-        return
+        return "❌ Is quiz mein koi question nahi hai.", None
     questions = [norm_question(r) for r in rows]
     desc = quiz["description"] if "description" in quiz.keys() else ""
     page = build_quiz_html(quiz["title"], quiz["category"], quiz_code, questions, desc or "")
-    data = io.BytesIO(page.encode("utf-8"))
-    data.name = safe_filename(quiz_code)
+    caption = (f"📄 <b>{h(quiz['title'])}</b>\n"
+               f"❓ {len(questions)} questions · {h(quiz_code)}\n"
+               "File browser mein kholen aur khud quiz karein.")
+    return None, (page.encode("utf-8"), safe_filename(quiz_code), caption)
+
+
+async def export_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/export <QuizCode> sends the playable HTML file. Without a code, shows buttons."""
+    if not await ensure_user(update, context):
+        return
+    if not context.args:
+        await quiz_picker(update, context, "exp", "📄 Kis quiz ki HTML file chahiye?")
+        return
+    quiz_code = context.args[0].strip().upper()
+    if not quiz_code.startswith(QUIZ_CODE_PREFIX):
+        quiz_code = f"{QUIZ_CODE_PREFIX}{quiz_code}"
+    err, payload = await prepare_quiz_export(quiz_code, update.effective_user.id)
+    if err:
+        await update.message.reply_text(err, parse_mode=ParseMode.HTML)
+        return
+    data, filename, caption = payload
     await update.message.reply_document(
-        document=data,
-        filename=safe_filename(quiz_code),
-        caption=(f"📄 <b>{h(quiz['title'])}</b>\n"
-                 f"❓ {len(questions)} questions · {h(quiz_code)}\n"
-                 "File browser mein kholen aur khud quiz karein."),
-        parse_mode=ParseMode.HTML,
-    )
+        document=io.BytesIO(data), filename=filename,
+        caption=caption, parse_mode=ParseMode.HTML)
+
+
+async def quiz_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Buttons from /myquizzes, /play and /export: qz_play_<code> or qz_exp_<code>."""
+    query = update.callback_query
+    await query.answer()
+    _, action, quiz_code = query.data.split("_", 2)
+    user = query.from_user
+    if action == "exp":
+        err, payload = await prepare_quiz_export(quiz_code, user.id)
+        if err:
+            await query.message.reply_text(err, parse_mode=ParseMode.HTML)
+            return
+        data, filename, caption = payload
+        await context.bot.send_document(
+            chat_id=query.message.chat_id, document=io.BytesIO(data),
+            filename=filename, caption=caption, parse_mode=ParseMode.HTML)
+    elif action == "play":
+        fake_update = SimpleNamespace(
+            effective_user=user, effective_chat=query.message.chat,
+            effective_message=query.message, message=query.message)
+        fake_context = SimpleNamespace(
+            args=[quiz_code], bot=context.bot, bot_data=context.bot_data,
+            chat_data=context.chat_data, user_data=context.user_data,
+            application=context.application)
+        await play_quiz(fake_update, fake_context)
 
 
 async def stopquiz_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1752,6 +1799,7 @@ if __name__ == "__main__":
     # Basic commands
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu_"))
+    app.add_handler(CallbackQueryHandler(quiz_action_callback, pattern=r"^qz_(play|exp)_"))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("credits", credits_command))
     app.add_handler(CommandHandler("myquizzes", my_quizzes))

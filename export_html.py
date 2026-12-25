@@ -32,10 +32,26 @@ _STYLE = """
 :root[data-theme="dark"] {
   --bg: #0f0d1d; --card: #1a1733; --ink: #f1efff; --muted: #a9a4c9; --line: #2d2950;
 }
-/* Palette 2: Ocean (brand colours only, so light and dark modes still work) */
-:root[data-palette="ocean"] {
-  --brand: #0a7ea4; --brand2: #14b8a6;
+/* Skins: brand colours only, so light and dark modes keep working */
+:root[data-palette="ocean"]  { --brand: #0a7ea4; --brand2: #14b8a6; }
+:root[data-palette="sunset"] { --brand: #ea580c; --brand2: #e11d48; }
+:root[data-palette="forest"] { --brand: #15803d; --brand2: #84cc16; }
+.skin { margin-top: 16px; }
+.skin-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.sw {
+  border: 2px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 15px;
+  padding: 8px 6px 10px; cursor: pointer; font: inherit; font-size: 13px; font-weight: 700;
 }
+.sw i { display: block; height: 36px; border-radius: 10px; margin-bottom: 7px; background: linear-gradient(135deg, var(--c1), var(--c2)); }
+.sw.on { border-color: var(--brand); box-shadow: 0 0 0 3px var(--glow); }
+.seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 13px; padding: 3px; gap: 2px; }
+.seg button {
+  border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 700;
+  padding: 7px 12px; border-radius: 10px; cursor: pointer;
+}
+.seg button.on { background: var(--grad); color: #fff; }
+@media (max-width: 420px) { .swatches { grid-template-columns: repeat(2, 1fr); } }
 * { box-sizing: border-box; }
 body {
   margin: 0; background: var(--bg); color: var(--ink); min-height: 100vh;
@@ -165,30 +181,49 @@ _SCRIPT = """
   var Q = JSON.parse(document.getElementById('quiz-data').textContent);
   var L = ['A', 'B', 'C', 'D'], K = ['a', 'b', 'c', 'd'];
   var PALETTES = [
-    { id: 'violet', label: 'Violet' },
-    { id: 'ocean', label: 'Ocean' }
+    { id: 'violet',  label: 'Violet',  c1: '#6c4cf1', c2: '#ff6fa5' },
+    { id: 'ocean',   label: 'Ocean',   c1: '#0a7ea4', c2: '#14b8a6' },
+    { id: 'sunset',  label: 'Sunset',  c1: '#ea580c', c2: '#e11d48' },
+    { id: 'forest',  label: 'Forest',  c1: '#15803d', c2: '#84cc16' }
   ];
+  var MODES = ['auto', 'light', 'dark'];
+  var skin = { p: 'violet', m: 'auto' };
   var idx = 0, answers = {}, $ = function (id) { return document.getElementById(id); };
 
   function esc(s) { var d = document.createElement('div'); d.textContent = String(s); return d.innerHTML; }
 
-  function getTheme() {
-    try { return localStorage.getItem('quiz-palette') || 'violet'; } catch (e) { return 'violet'; }
+  function loadSkin() {
+    try {
+      var v = JSON.parse(localStorage.getItem('quiz-skin') || 'null');
+      if (v && PALETTES.some(function (x) { return x.id === v.p; }) && MODES.indexOf(v.m) !== -1) skin = v;
+    } catch (e) { /* storage blocked: use defaults */ }
   }
-  function setTheme(id) {
-    try { localStorage.setItem('quiz-palette', id); } catch (e) { /* private mode: keep it for this view only */ }
-    document.documentElement.setAttribute('data-palette', id);
-    var p = PALETTES.filter(function (x) { return x.id === id; })[0] || PALETTES[0];
-    document.querySelectorAll('.theme-btn').forEach(function (b) { b.textContent = '🎨 Theme: ' + p.label; });
+  function saveSkin() {
+    try { localStorage.setItem('quiz-skin', JSON.stringify(skin)); } catch (e) { /* private mode */ }
   }
-  function cycleTheme() {
-    var cur = getTheme(), i = PALETTES.map(function (x) { return x.id; }).indexOf(cur);
-    setTheme(PALETTES[(i + 1) % PALETTES.length].id);
+  function applySkin() {
+    var root = document.documentElement;
+    root.setAttribute('data-palette', skin.p);
+    if (skin.m === 'auto') root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', skin.m);
+    $('swatches').innerHTML = PALETTES.map(function (p) {
+      return '<button class="sw' + (p.id === skin.p ? ' on' : '') + '" data-p="' + p.id + '" style="--c1:' + p.c1 + ';--c2:' + p.c2 + '">' +
+        '<i></i>' + p.label + '</button>';
+    }).join('');
+    document.querySelectorAll('#mode button').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-m') === skin.m);
+    });
+  }
+  function toggleSkin() {
+    var panel = $('skin');
+    panel.classList.toggle('hidden');
+    if (!panel.classList.contains('hidden')) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function show(screen) {
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     ['intro', 'quiz', 'result'].forEach(function (n) { $(n).classList.toggle('hidden', n !== screen); });
+    $('skin').classList.add('hidden');
     $('topbar').classList.toggle('hidden', screen !== 'quiz');
     window.scrollTo(0, 0);
   }
@@ -271,7 +306,15 @@ _SCRIPT = """
     }).join('');
   }
 
-  document.querySelectorAll('.theme-btn').forEach(function (b) { b.addEventListener('click', cycleTheme); });
+  $('skinBtn').addEventListener('click', toggleSkin);
+  $('skinBtn2').addEventListener('click', toggleSkin);
+  $('swatches').addEventListener('click', function (e) {
+    var b = e.target.closest('.sw'); if (!b) return;
+    skin.p = b.getAttribute('data-p'); saveSkin(); applySkin();
+  });
+  document.querySelectorAll('#mode button').forEach(function (b) {
+    b.addEventListener('click', function () { skin.m = b.getAttribute('data-m'); saveSkin(); applySkin(); });
+  });
   $('start').addEventListener('click', function () { idx = 0; answers = {}; show('quiz'); renderQ(); });
   $('prev').addEventListener('click', function () { if (idx > 0) { idx--; renderQ(); } });
   $('next').addEventListener('click', next);
@@ -304,7 +347,8 @@ _SCRIPT = """
     else if (k === 'ARROWLEFT') { if (idx > 0) { idx--; renderQ(); } }
   });
 
-  setTheme(getTheme());
+  loadSkin();
+  applySkin();
   $('total').textContent = Q.length + ' questions';
   buildSheet();
   show('intro');
@@ -371,7 +415,7 @@ def build_quiz_html(title: str, category: str, quiz_code: str,
       <button id="start" class="btn">Start quiz ✨</button>
     </div>
     <div class="row">
-      <button class="btn ghost small theme-btn">🎨 Theme</button>
+      <button id="skinBtn" class="btn ghost small">🎨 Skin</button>
     </div>
   </section>
 
@@ -380,7 +424,7 @@ def build_quiz_html(title: str, category: str, quiz_code: str,
       <div class="topline">
         <span id="count" class="count">Question 1 of {n}</span>
         <span id="score" class="score-pill">Score 0 / 0</span>
-        <button class="btn ghost small theme-btn">🎨</button>
+        <button id="skinBtn2" class="btn ghost small" aria-label="Skin">🎨</button>
       </div>
       <div class="track"><div id="bar"></div></div>
       <div id="dots" class="dots"></div>
@@ -411,6 +455,17 @@ def build_quiz_html(title: str, category: str, quiz_code: str,
       </div>
       <div id="review" class="review hidden"></div>
     </div>
+  </section>
+
+  <section id="skin" class="card skin hidden" aria-label="Skin settings">
+    <div class="skin-head">
+      <h2 class="intro-title" style="margin:0">Skin</h2>
+      <div class="seg" id="mode">
+        <button data-m="auto">Auto</button><button data-m="light">Light</button><button data-m="dark">Dark</button>
+      </div>
+    </div>
+    <div id="swatches" class="swatches"></div>
+    <p class="muted" style="margin:12px 0 0">Your choice is saved on this device.</p>
   </section>
 
   <section id="sheet" class="sheet card" style="display:none"></section>
