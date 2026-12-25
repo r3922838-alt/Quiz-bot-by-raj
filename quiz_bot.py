@@ -54,8 +54,8 @@ def h(value) -> str:
     AWAIT_QUIZ_CATEGORY, AWAIT_ADMIN_PASSWORD, AWAIT_ADMIN_ACTION,
     AWAIT_ADMIN_CREDIT_USER, AWAIT_ADMIN_CREDIT_AMOUNT,
     AWAIT_ADMIN_CONFIG_FIELD, AWAIT_ADMIN_CONFIG_VALUE,
-    AWAIT_IMAGE_CORRECT_ANSWER, AWAIT_AI_PASTE
-) = range(14)
+    AWAIT_IMAGE_CORRECT_ANSWER, AWAIT_AI_PASTE, AWAIT_QUIZ_NAME, AWAIT_QUIZ_DESC
+) = range(16)
 
 # ─── Temporary storage for in-progress creations ───────────────────
 user_sessions: Dict[int, dict] = {}
@@ -407,13 +407,8 @@ AI_LANGS = {
 
 
 def build_ai_prompt(count: int, topic: Optional[str] = None, lang_label: str = "English") -> str:
-    """Prompt in the same wording as the original one, with batch and language notes."""
+    """Prompt in the same wording as the original one. Asks for the full count in one go."""
     topic_text = topic if topic else "[YOUR TOPIC]"
-    batch = min(AI_BATCH_SIZE, count)
-    batch_note = ""
-    if count > batch:
-        batch_note = (f"\nIf you cannot write all {count} in one reply, write the first {batch} and stop. "
-                      f"When I type \"next\", write the next {batch} in the same format and keep the numbering going.\n")
     lang_note = "" if lang_label == "English" else f"\nWrite the questions and options in {lang_label}.\n"
     return (
         f"Generate {count} multiple-choice questions about {topic_text} in this exact format:\n\n"
@@ -429,9 +424,10 @@ def build_ai_prompt(count: int, topic: Optional[str] = None, lang_label: str = "
         "C) Option three\n"
         "D) Option four\n"
         "Answer: C\n\n"
+        f"Write all {count} questions in one reply, do not stop early. "
         "Rules: give plain text only, no extra text, no markdown. Spread the correct answers across A, B, C and D. "
         "Use only one correct option per question."
-        + batch_note + lang_note
+        + lang_note
     )
 
 
@@ -443,7 +439,7 @@ def _paste_intro(prompt: str, manual: bool) -> str:
             "Neeche wala prompt copy karke ChatGPT, Gemini ya Claude mein bhejein.\n\n")
     return (head + f"<pre>{h(prompt)}</pre>\n"
             "📥 AI ka jawab yahan paste karein (numbered format mein).\n"
-            "Limit aaye to AI ko <b>next</b> likhein, aur wo batch yahan paste karein.\n\n"
+            "Pura jawab ek saath paste karein. Lambi list ho to alag-alag messages mein bhi bhej sakte hain, bot sab jod dega.\n\n"
             "Target poora hone par <b>Done</b> dabayein.")
 
 
@@ -806,7 +802,67 @@ async def handle_image_correct_answer(update: Update, context: ContextTypes.DEFA
 
 
 async def ask_category(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Show category selection."""
+    """Step 1 of finishing: ask the quiz name (then description, then category)."""
+    user_id = update.effective_user.id
+    session = user_sessions.get(user_id, {})
+    if "questions" not in session:
+        return ConversationHandler.END
+    session["stage"] = "name"
+    await update.effective_message.reply_text(
+        f"✅ <b>{len(session['questions'])} question(s)</b> ready!\n\n"
+        "📝 Quiz ka <b>naam</b> likhein (jaise: <i>CA Foundation Cash Flow Test 1</i>).\n"
+        "Default naam chahiye to /skip bhejein.",
+        parse_mode=ParseMode.HTML)
+    return AWAIT_QUIZ_NAME
+
+
+async def handle_quiz_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Store the quiz name, then ask for a description."""
+    user_id = update.effective_user.id
+    session = user_sessions.get(user_id)
+    if session is None or "questions" not in session:
+        await update.message.reply_text("Session khatam ho gaya. /create se dobara shuru karein.")
+        return ConversationHandler.END
+    name = (update.message.text or "").strip()[:80]
+    if name:
+        session["title"] = name
+    session["stage"] = "desc"
+    await update.message.reply_text(
+        "🗒 Ab <b>description</b> likhein (kaunsa chapter, kitna time, kis ke liye).\n"
+        "Nahi chahiye to /skip bhejein.",
+        parse_mode=ParseMode.HTML)
+    return AWAIT_QUIZ_DESC
+
+
+async def handle_quiz_desc(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Store the description, then show the category menu."""
+    user_id = update.effective_user.id
+    session = user_sessions.get(user_id)
+    if session is None or "questions" not in session:
+        await update.message.reply_text("Session khatam ho gaya. /create se dobara shuru karein.")
+        return ConversationHandler.END
+    session["description"] = (update.message.text or "").strip()[:300]
+    session["stage"] = "done"
+    return await show_category_menu(update, context)
+
+
+async def skip_quiz_step(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/skip while asked for the name or the description: keep the default and move on."""
+    user_id = update.effective_user.id
+    session = user_sessions.get(user_id)
+    if session is None or "questions" not in session:
+        await update.message.reply_text("Session khatam ho gaya. /create se dobara shuru karein.")
+        return ConversationHandler.END
+    if session.get("stage") == "name":
+        session["stage"] = "desc"
+        await update.message.reply_text(
+            "🗒 Ab <b>description</b> likhein, ya /skip bhejein.", parse_mode=ParseMode.HTML)
+        return AWAIT_QUIZ_DESC
+    return await show_category_menu(update, context)
+
+
+async def show_category_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Step 2: category buttons."""
     user_id = update.effective_user.id
     session = user_sessions.get(user_id, {})
     if "questions" not in session:
@@ -840,25 +896,27 @@ async def handle_category_choice(update: Update, context: ContextTypes.DEFAULT_T
     user_id = query.from_user.id
     session = user_sessions.get(user_id, {})
     questions = session.get("questions", [])
-    title = session.get("topic") or f"Quiz by {query.from_user.first_name}"
+    title = session.get("title") or session.get("topic") or f"Quiz by {query.from_user.first_name}"
+    description = session.get("description", "")
 
     # Deduct credit
     if not await require_credits(query, user_id):
         return ConversationHandler.END
 
     # Save to database
-    quiz_code = await db.create_quiz(user_id, category, title, questions)
+    quiz_code = await db.create_quiz(user_id, category, title, questions, description)
 
     if quiz_code:
         await query.edit_message_text(
-            f"✅ *Quiz Created Successfully!*\n\n"
-            f"📌 Code: `{quiz_code}`\n"
-            f"📂 Category: {category}\n"
+            f"✅ <b>Quiz Created Successfully!</b>\n\n"
+            f"📝 Name: {h(title)}\n"
+            f"📌 Code: <code>{h(quiz_code)}</code>\n"
+            f"📂 Category: {h(category)}\n"
             f"❓ Questions: {len(questions)}\n\n"
             f"Share this code with others to play!\n"
-            f"Group admins: `/play {quiz_code}`\n"
-            f"HTML file ke liye: `/export {quiz_code}`",
-            parse_mode=ParseMode.MARKDOWN
+            f"Group admins: <code>/play {h(quiz_code)}</code>\n"
+            f"HTML file ke liye: <code>/export {h(quiz_code)}</code>",
+            parse_mode=ParseMode.HTML
         )
     else:
         await query.edit_message_text("❌ Failed to create quiz. Invalid category?")
@@ -1286,7 +1344,8 @@ async def export_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ Is quiz mein koi question nahi hai.")
         return
     questions = [norm_question(r) for r in rows]
-    page = build_quiz_html(quiz["title"], quiz["category"], quiz_code, questions)
+    desc = quiz["description"] if "description" in quiz.keys() else ""
+    page = build_quiz_html(quiz["title"], quiz["category"], quiz_code, questions, desc or "")
     data = io.BytesIO(page.encode("utf-8"))
     data.name = safe_filename(quiz_code)
     await update.message.reply_document(
@@ -1624,6 +1683,14 @@ def build_create_conversation_handler() -> ConversationHandler:
             ],
             AWAIT_IMAGE_CORRECT_ANSWER: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, handle_image_correct_answer),
+            ],
+            AWAIT_QUIZ_NAME: [
+                CommandHandler("skip", skip_quiz_step),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, handle_quiz_name),
+            ],
+            AWAIT_QUIZ_DESC: [
+                CommandHandler("skip", skip_quiz_step),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, handle_quiz_desc),
             ],
             AWAIT_QUIZ_CATEGORY: [
                 CallbackQueryHandler(handle_category_choice, pattern=r"^cat_"),

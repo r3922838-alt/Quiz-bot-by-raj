@@ -114,6 +114,7 @@ class DatabasePool:
         # ── Universal pool + group scheduler (migrations are idempotent) ──
         for stmt in (
             "ALTER TABLE quizzes ADD COLUMN exam TEXT",
+            "ALTER TABLE quizzes ADD COLUMN description TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE quizzes ADD COLUMN is_universal INTEGER NOT NULL DEFAULT 0",
         ):
             try:
@@ -247,7 +248,7 @@ class DatabasePool:
         return f"{QUIZ_CODE_PREFIX}{suffix}"
 
     async def create_quiz(self, creator_id: int, category: str, title: str,
-                          questions: List[Dict]) -> Optional[str]:
+                          questions: List[Dict], description: str = "") -> Optional[str]:
         """
         Create a quiz with questions.
         Returns the quiz code or None if category invalid.
@@ -260,9 +261,9 @@ class DatabasePool:
         async with self._lock:
             cursor = self._conn.cursor()
             cursor.execute("""
-                INSERT INTO quizzes (quiz_code, creator_id, category, title)
-                VALUES (?, ?, ?, ?)
-            """, (quiz_code, creator_id, category, title))
+                INSERT INTO quizzes (quiz_code, creator_id, category, title, description)
+                VALUES (?, ?, ?, ?, ?)
+            """, (quiz_code, creator_id, category, title, description or ""))
 
             for q in questions:
                 cursor.execute("""
