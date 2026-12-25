@@ -124,6 +124,17 @@ def parse_quiz_from_text(text: str) -> Optional[List[Dict]]:
     return questions or None
 
 
+def norm_question(row) -> Dict:
+    """Convert a DB row (question_text, option_a..d) into the dict shape used by the game."""
+    return {
+        "question": row["question_text"],
+        "a": row["option_a"], "b": row["option_b"],
+        "c": row["option_c"], "d": row["option_d"],
+        "correct": row["correct"],
+        "image_path": row["image_path"],
+    }
+
+
 def shuffle_quiz(questions: List[Dict]) -> List[Dict]:
     """
     Deep shuffle: randomize question order AND re-label options
@@ -376,44 +387,31 @@ AI_LANGS = {
 
 
 def build_ai_prompt(count: int, topic: Optional[str] = None, lang_label: str = "English") -> str:
-    """Ready-to-copy prompt in the numbered format. Topic is a placeholder when not given."""
+    """Prompt in the same wording as the original one, with batch and language notes."""
     topic_text = topic if topic else "[YOUR TOPIC]"
     batch = min(AI_BATCH_SIZE, count)
-    if count <= batch:
-        first_rule = f"1. Write ALL {count} questions now, then stop."
-        next_rule = ""
-    else:
-        first_rule = (f"1. In this reply write ONLY questions 1 to {batch}, then stop and wait "
-                      f"for my next message.")
-        next_rule = (f"2. When I type \"next\", continue with the next {batch} questions, numbered "
-                     f"continuously ({batch + 1} to {2 * batch}, then on), without repeating any earlier question.\n")
+    batch_note = ""
+    if count > batch:
+        batch_note = (f"\nIf you cannot write all {count} in one reply, write the first {batch} and stop. "
+                      f"When I type \"next\", write the next {batch} in the same format and keep the numbering going.\n")
+    lang_note = "" if lang_label == "English" else f"\nWrite the questions and options in {lang_label}.\n"
     return (
-        "You are an expert exam question setter. Write accurate, clear, unambiguous multiple-choice questions.\n\n"
-        f"TOPIC: {topic_text}\n"
-        f"TOTAL QUESTIONS: {count}\n"
-        f"LANGUAGE: {lang_label}\n\n"
-        "STRICT RULES:\n"
-        f"{first_rule}\n"
-        f"{next_rule}"
-        "3. Every question has exactly 4 options: A), B), C), D). Exactly one option is correct.\n"
-        "4. Spread the correct answers evenly across A, B, C and D. Never use the same letter more than 3 times in a row.\n"
-        "5. Options are short, plausible and of similar length. Never write \"All of the above\" or \"None of the above\".\n"
-        "6. Facts must be correct. Stay strictly within the topic.\n"
-        "7. Plain text only: no bold, no headings, no explanations, no text before or after the questions.\n"
-        "8. Use this format exactly, with one blank line between questions:\n\n"
+        f"Generate {count} multiple-choice questions about {topic_text} in this exact format:\n\n"
         "1. Question text?\n"
         "A) Option one\n"
         "B) Option two\n"
         "C) Option three\n"
         "D) Option four\n"
         "Answer: A\n\n"
-        "2. Next question text?\n"
+        "2. Next question?\n"
         "A) Option one\n"
         "B) Option two\n"
         "C) Option three\n"
         "D) Option four\n"
         "Answer: C\n\n"
-        "Start now."
+        "Rules: give plain text only, no extra text, no markdown. Spread the correct answers across A, B, C and D. "
+        "Use only one correct option per question."
+        + batch_note + lang_note
     )
 
 
@@ -910,7 +908,7 @@ async def play_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ This quiz has no questions.")
         return
 
-    shuffled = shuffle_quiz([dict(q) for q in questions])
+    shuffled = shuffle_quiz([norm_question(q) for q in questions])
     await db.increment_play_count(quiz_code)
 
     # Initialize game state
@@ -1199,7 +1197,7 @@ async def autoplay_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ Is quiz mein koi question nahi hai.")
         return
 
-    shuffled = shuffle_quiz([dict(q) for q in questions])
+    shuffled = shuffle_quiz([norm_question(q) for q in questions])
     await db.increment_play_count(quiz_code)
 
     game = {
