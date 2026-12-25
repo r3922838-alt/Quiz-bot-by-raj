@@ -16,6 +16,7 @@ import aiofiles
 from telegram import Update
 from telegram.constants import ParseMode
 from card import poll_question, html_question
+from database import db
 from telegram.ext import ContextTypes
 
 log = logging.getLogger("native_polls")
@@ -133,6 +134,14 @@ async def _finish(app, gid: str, stopped: bool) -> None:
     for pid in [pid for pid, info in polls.items() if info["game"] == gid]:
         polls.pop(pid, None)
     game["chat_data"].pop("native_running", None)
+
+    # Save every player's score so /leaderboard and /mystats count native games too.
+    for uid, rec in game["scores"].items():
+        try:
+            await db.get_or_create_user(uid, "", rec["name"])  # answered without /start: register first
+            await db.record_score(uid, game["quiz_code"], rec["correct"], game["total"])
+        except Exception:
+            log.exception("could not record score for %s", uid)
 
     ranking = sorted(game["scores"].values(), key=lambda r: (-r["correct"], r["attempts"]))
     total = max(game["total"], 1)

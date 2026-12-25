@@ -1025,19 +1025,18 @@ async def play_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE):
     shuffled = shuffle_quiz([norm_question(q) for q in questions])
     await db.increment_play_count(quiz_code)
 
-    # Groups: send each question as a native Telegram quiz poll
-    if chat.type in ("group", "supergroup"):
-        if context.chat_data.get("native_running"):
-            await update.message.reply_text(
-                "⚠️ Is group mein ek quiz pehle se chal raha hai. /stopquiz se rokein.")
-            return
-        interval = DEFAULT_OPEN
-        if len(args) > 1 and args[1].isdigit():
-            interval = int(args[1])
-        await start_native_game(context.application, chat.id, quiz_code,
-                                quiz["title"], shuffled, interval, context.chat_data,
-                                topic=_row_get(quiz, "topic"), category=quiz["category"])
+    # Every chat (group or private): native Telegram quiz polls
+    if context.chat_data.get("native_running"):
+        await update.message.reply_text(
+            "⚠️ Is group mein ek quiz pehle se chal raha hai. /stopquiz se rokein.")
         return
+    interval = DEFAULT_OPEN
+    if len(args) > 1 and args[1].isdigit():
+        interval = int(args[1])
+    await start_native_game(context.application, chat.id, quiz_code,
+                            quiz["title"], shuffled, interval, context.chat_data,
+                            topic=_row_get(quiz, "topic"), category=quiz["category"])
+    return
 
     # Initialize game state
     game_key = f"game_{chat.id}_{quiz_code}"
