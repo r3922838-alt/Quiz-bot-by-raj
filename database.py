@@ -117,6 +117,7 @@ class DatabasePool:
             "ALTER TABLE quizzes ADD COLUMN exam TEXT",
             "ALTER TABLE quizzes ADD COLUMN description TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE quizzes ADD COLUMN is_universal INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE quizzes ADD COLUMN backup_ref TEXT",
         ):
             try:
                 cursor.execute(stmt)
@@ -281,6 +282,11 @@ class DatabasePool:
 
             self._conn.commit()
         return quiz_code
+
+    async def set_backup_ref(self, quiz_code: str, ref: str) -> None:
+        async with self._lock:
+            self._conn.execute("UPDATE quizzes SET backup_ref = ? WHERE quiz_code = ?", (ref, quiz_code))
+            self._conn.commit()
 
     async def get_quiz(self, quiz_code: str) -> Optional[sqlite3.Row]:
         cursor = self._conn.cursor()

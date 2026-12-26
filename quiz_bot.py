@@ -42,6 +42,7 @@ from native_polls import (
 )
 from export_html import build_quiz_html, safe_filename
 from card import html_question
+from backup import send_quiz_backup
 
 log = logging.getLogger("quiz_bot")
 import exams as EX
@@ -943,6 +944,8 @@ async def handle_category_choice(update: Update, context: ContextTypes.DEFAULT_T
     # Save to database
     topic = session.get("topic") or ""
     quiz_code = await db.create_quiz(user_id, category, title, questions, description, topic)
+    if quiz_code:
+        await send_quiz_backup(getattr(context, "bot", None), quiz_code, title, description, topic, category, questions)
 
     if quiz_code:
         await query.edit_message_text(
@@ -1913,6 +1916,7 @@ async def gen_count(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text("❌ Quiz save nahi hua.")
         ud.clear()
         return ConversationHandler.END
+    await send_quiz_backup(getattr(context, "bot", None), quiz_code, title, subject, chapter, EX.category_for(key), questions[:count])
     await db.set_universal(quiz_code, pool)
     ud.clear()
     await query.message.reply_text(

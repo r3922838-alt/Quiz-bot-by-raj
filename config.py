@@ -19,6 +19,10 @@ BOT_TOKEN = _required("QUIZ_BOT_TOKEN")
 ADMIN_PASSWORD = _required("ADMIN_PASSWORD")
 OWNER_ID = int(_required("OWNER_ID"))
 
+# ─── BACKUP CHANNEL (optional) ─────────────────────────────────────
+# Private channel id, e.g. -1001234567890. Bot must be admin with post rights.
+BACKUP_CHANNEL_ID = os.getenv("BACKUP_CHANNEL_ID", "").strip()
+
 # ─── DATABASE ──────────────────────────────────────────────────────
 DATABASE_PATH = os.getenv("DATABASE_PATH", "quiz_bot.db")
 
