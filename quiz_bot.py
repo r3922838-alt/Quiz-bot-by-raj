@@ -46,7 +46,7 @@ from backup import send_quiz_backup, get_backup_channel, is_valid_channel
 
 log = logging.getLogger("quiz_bot")
 import exams as EX
-from ai_gen import generate_chapter_questions, AIError, PROVIDERS, default_model
+from ai_gen import generate_chapter_questions, AIError, PROVIDERS, default_model, split_keys
 from config import ANTHROPIC_API_KEY, AI_MODEL, GEMINI_API_KEY, GROQ_API_KEY, AI_PROVIDER, ADMIN_IDS
 
 def _row_get(row, key: str) -> str:
@@ -1563,29 +1563,31 @@ async def resolve_ai():
     if provider not in PROVIDERS:
         provider = "anthropic"
     env_keys = {"anthropic": ANTHROPIC_API_KEY, "gemini": GEMINI_API_KEY, "groq": GROQ_API_KEY}
-    key = (cfg[f"ai_key_{provider}"] or env_keys[provider] or "").strip()
+    keys = split_keys(cfg[f"ai_key_{provider}"] or "") or split_keys(env_keys[provider] or "")
     model = (cfg[f"ai_model_{provider}"] or "").strip()
     if not model and provider == "anthropic":
         model = AI_MODEL
-    return provider, key, (model or default_model(provider))
+    return provider, keys, (model or default_model(provider))
 
 
 def _mask(key: str) -> str:
-    if not key:
+    keys = split_keys(key or "")
+    if not keys:
         return "❌ not set"
-    return f"✅ …{key[-4:]}" if len(key) > 4 else "✅ set"
+    tails = ", ".join(f"…{k[-4:]}" if len(k) > 4 else "set" for k in keys)
+    return f"✅ {len(keys)} key(s): {tails}"
 
 
 async def ai_settings_view(query_or_message, edit: bool = True):
     cfg = await db.get_admin_config()
-    provider, key, model = await resolve_ai()
+    provider, _keys, model = await resolve_ai()
     lines = [f"🤖 <b>AI Settings</b>", f"Active provider: <b>{h(PROVIDERS[provider]['label'])}</b>",
              f"Model: <code>{h(model)}</code>", ""]
     for p, meta in PROVIDERS.items():
-        k = (cfg[f"ai_key_{p}"] or {"anthropic": ANTHROPIC_API_KEY, "gemini": GEMINI_API_KEY, "groq": GROQ_API_KEY}[p])
-        lines.append(f"• {h(meta['label'])}: {_mask(k.strip() if k else '')}")
-    lines.append("\nKey ya model badalne ke liye neeche buttons dabayein. Key message bhejne ke baad "
-                 "turant delete kar dein.")
+        k = cfg[f"ai_key_{p}"] or {"anthropic": ANTHROPIC_API_KEY, "gemini": GEMINI_API_KEY, "groq": GROQ_API_KEY}[p]
+        lines.append(f"• {h(meta['label'])}: {_mask(k)}")
+    lines.append("\nKey ya model badalne ke liye buttons dabayein. Ek se zyada key ho to comma ya nayi line "
+                 "se alag karke bhejein, ek key khatam hone par bot agli key use karega. Key message delete kar dein.")
     kb = [
         [InlineKeyboardButton(("✅ " if p == provider else "") + f"Use {meta['label']}", callback_data=f"aiuse_{p}")]
         for p, meta in PROVIDERS.items()
@@ -1903,8 +1905,8 @@ async def generate_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Ye command sirf owner ke liye hai.")
         return ConversationHandler.END
-    _prov, _key, _model = await resolve_ai()
-    if not _key:
+    _prov, _keys, _model = await resolve_ai()
+    if not _keys:
         await update.message.reply_text(
             f"⚠️ {PROVIDERS[_prov]['label']} ki key set nahi hai. Admin panel > AI Settings mein daalein "
             "ya server .env mein key daal kar restart karein.",
@@ -2007,9 +2009,21 @@ async def gen_count(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.edit_message_text(f"⏳ {count} questions bana raha hoon… ({h(chapter)})", parse_mode=ParseMode.HTML)
 
     try:
-        _prov, _key, _model = await resolve_ai()
-        raw = await generate_chapter_questions(exam_name, level, subject, chapter, count,
-                                               _prov, _key, _model)
+        _prov, _keys, _model = await resolve_ai()
+        raw = None
+        last_err = None
+        for idx, _key in enumerate(_keys, 1):
+            try:
+                raw = await generate_chapter_questions(exam_name, level, subject, chapter, count,
+                                                       _prov, _key, _model)
+                break
+            except AIError as e:
+                last_err = e
+                if not e.retryable:
+                    raise
+                log.warning("AI key %d/%d failed (%s), trying next", idx, len(_keys), e)
+        if raw is None:
+            raise last_err or AIError("Koi AI key kaam nahin kar rahi.")
     except AIError as e:
         await query.message.reply_text(f"❌ {h(str(e))}", parse_mode=ParseMode.HTML)
         ud.clear()
@@ -2080,6 +2094,7 @@ def build_admin_conversation_handler() -> ConversationHandler:
             AWAIT_ADMIN_ACTION: [
                 CallbackQueryHandler(admin_callback_handler, pattern=r"^admin_"),
                 CallbackQueryHandler(admin_callback_handler, pattern=r"^cfg_"),
+                CallbackQueryHandler(admin_callback_handler, pattern=r"^(aiuse_|aikey_|aimodel$)"),
                 MessageHandler(filters.TEXT & ~filters.COMMAND, admin_fallback),
             ],
             AWAIT_ADMIN_CONFIG_VALUE: [
@@ -2114,6 +2129,7 @@ if __name__ == "__main__":
         .read_timeout(30) \
         .write_timeout(30) \
         .pool_timeout(20) \
+        .concurrent_updates(True) \
         .build()
 
     # Basic commands

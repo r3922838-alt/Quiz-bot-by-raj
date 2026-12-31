@@ -19,7 +19,18 @@ PROVIDERS = {
 
 
 class AIError(Exception):
-    """User-readable failure (bad key, network, empty reply)."""
+    """User-readable failure (bad key, network, empty reply).
+    retryable=True means another key may still work (quota, rate limit, bad key)."""
+
+    def __init__(self, message: str, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def split_keys(raw: str) -> list:
+    """Keys may be stored separated by commas or new lines."""
+    parts = raw.replace("\n", ",").split(",")
+    return [p.strip() for p in parts if p.strip()]
 
 
 def default_model(provider: str) -> str:
@@ -86,7 +97,8 @@ async def _default_post(url: str, headers: Dict, body: Dict, timeout: float = 18
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(url, json=body, headers=headers)
     if resp.status_code != 200:
-        raise AIError(f"API error {resp.status_code}: {resp.text[:200]}")
+        retry = resp.status_code in (401, 403, 429) or resp.status_code >= 500
+        raise AIError(f"API error {resp.status_code}: {resp.text[:200]}", retryable=retry)
     return resp.json()
 
 
