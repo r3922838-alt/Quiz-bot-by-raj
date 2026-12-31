@@ -47,7 +47,7 @@ from backup import send_quiz_backup, get_backup_channel, is_valid_channel
 log = logging.getLogger("quiz_bot")
 import exams as EX
 from ai_gen import generate_chapter_questions, AIError, PROVIDERS, default_model
-from config import ANTHROPIC_API_KEY, AI_MODEL, GEMINI_API_KEY, GROQ_API_KEY, AI_PROVIDER
+from config import ANTHROPIC_API_KEY, AI_MODEL, GEMINI_API_KEY, GROQ_API_KEY, AI_PROVIDER, ADMIN_IDS
 
 def _row_get(row, key: str) -> str:
     """Read an optional column from a sqlite row (old DBs may lack it)."""
@@ -1503,6 +1503,16 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Enter admin panel with password authentication."""
     if not await ensure_user(update, context):
         return ConversationHandler.END
+
+    # Trusted admin IDs (OWNER_ID + ADMIN_IDS in .env) open the panel directly, no password.
+    if update.effective_user.id in ADMIN_IDS:
+        context.user_data["admin_authenticated"] = True
+        await update.message.reply_text(
+            "✅ <b>Admin Panel</b>\nChoose an action below:",
+            reply_markup=admin_main_keyboard(),
+            parse_mode=ParseMode.HTML
+        )
+        return AWAIT_ADMIN_ACTION
 
     await update.message.reply_text(
         "🔐 *Admin Authentication Required*\n\nPlease enter the admin password:",

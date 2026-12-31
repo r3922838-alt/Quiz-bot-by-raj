@@ -18,6 +18,10 @@ BOT_TOKEN = _required("QUIZ_BOT_TOKEN")
 # ─── ADMIN AUTH ────────────────────────────────────────────────────
 ADMIN_PASSWORD = _required("ADMIN_PASSWORD")
 OWNER_ID = int(_required("OWNER_ID"))
+# Extra admin Telegram user IDs (comma separated). These skip the /admin password prompt.
+ADMIN_IDS = {OWNER_ID} | {
+    int(x) for x in os.getenv("ADMIN_IDS", "").replace(" ", "").split(",") if x.strip().lstrip("-").isdigit()
+}
 
 # ─── BACKUP CHANNEL (optional) ─────────────────────────────────────
 # Private channel id, e.g. -1001234567890. Bot must be admin with post rights.
