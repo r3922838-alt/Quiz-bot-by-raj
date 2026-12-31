@@ -11,6 +11,7 @@ Universal quiz pool + group auto-scheduler.
 import asyncio
 import html
 import io
+import json
 import logging
 import os
 import time
@@ -27,7 +28,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 from config import OWNER_ID, QUIZ_CODE_PREFIX
 from database import db
-from card import html_question
+from card import html_question, poll_question
 
 log = logging.getLogger("universal")
 
@@ -37,6 +38,9 @@ REVEAL_AFTER = 60          # seconds members get to answer
 WINDOW_START, WINDOW_END = 8, 23   # posts only between these hours (IST)
 TICK_SECONDS = 15
 ANSWERS_KEY = "universal_open_questions"
+POLLS_KEY = "universal_polls"
+STYLE_BUTTONS = "buttons"
+STYLE_POLL = "poll"
 LETTERS = ("A", "B", "C", "D")
 MEDALS = ("🥇", "🥈", "🥉")
 GROUP_TYPES = ("group", "supergroup")
@@ -105,6 +109,38 @@ async def _post_question(bot, chat_id: int, exam: str, row):
         chat_id, text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 
+async def _pick_question(sched, exam: str):
+    """Next question for the group. With rotate ON, subjects take turns; each subject keeps its own cursor."""
+    cursors = json.loads(sched["cursors"] or "{}")
+    subjects = await db.exam_subjects(exam) if sched["rotate"] else []
+    if len(subjects) < 2:
+        row = await db.next_universal_question(exam, sched["last_question_id"])
+        return row, cursors, (row["subject"] if row is not None and "subject" in row.keys() else "")
+    last = sched["last_subject"]
+    start = subjects.index(last) + 1 if last in subjects else 0
+    for subject in subjects[start:] + subjects[:start]:
+        row = await db.next_universal_question_in_subject(exam, subject, int(cursors.get(subject, 0)))
+        if row is not None:
+            cursors[subject] = row["id"]
+            return row, cursors, subject
+    return None, cursors, last
+
+
+async def _post_poll(bot, chat_id: int, exam: str, row):
+    if row["image_path"] and os.path.exists(row["image_path"]):
+        async with aiofiles.open(row["image_path"], "rb") as f:
+            data = await f.read()
+        await bot.send_photo(chat_id, photo=io.BytesIO(data), caption=f"🏷 {exam}")
+    question = poll_question(row["quiz_title"], row["quiz_topic"], row["quiz_category"],
+                             1, row["question_text"])
+    options = [row["option_a"][:100], row["option_b"][:100],
+               row["option_c"][:100], row["option_d"][:100]]
+    return await bot.send_poll(
+        chat_id, question=question, options=options, type="quiz",
+        correct_option_id=LETTERS.index(row["correct"]), is_anonymous=False,
+        open_period=REVEAL_AFTER)
+
+
 async def _post_next(app: Application, sched) -> None:
     bot = app.bot
     now = time.time()
@@ -114,14 +150,18 @@ async def _post_next(app: Application, sched) -> None:
         await db.update_schedule(chat_id, next_run=next_window_start(now))
         return
 
-    row = await db.next_universal_question(sched["exam"], sched["last_question_id"])
+    row, cursors, subject = await _pick_question(sched, sched["exam"])
     if row is None:
         # Pool is empty for this exam right now; check again in 30 min.
         await db.update_schedule(chat_id, next_run=now + 1800)
         return
 
+    poll_style = sched["style"] == STYLE_POLL
     try:
-        sent = await _post_question(bot, chat_id, sched["exam"], row)
+        if poll_style:
+            sent = await _post_poll(bot, chat_id, sched["exam"], row)
+        else:
+            sent = await _post_question(bot, chat_id, sched["exam"], row)
     except Forbidden:
         log.warning("Bot has no access to %s, disabling schedule", chat_id)
         await db.update_schedule(chat_id, enabled=0)
@@ -133,20 +173,45 @@ async def _post_next(app: Application, sched) -> None:
             return
         log.warning("Skipping question %s in %s: %s", row["id"], chat_id, exc)
     else:
-        app.bot_data.setdefault(ANSWERS_KEY, {})[row["id"]] = {
-            "chat_id": chat_id,
-            "message_id": sent.message_id,
-            "reveal_at": now + REVEAL_AFTER,
-            "users": set(),
-            "correct": 0,
-            "wrong": 0,
-        }
+        if poll_style:
+            app.bot_data.setdefault(POLLS_KEY, {})[sent.poll.id] = {
+                "chat_id": chat_id,
+                "correct": LETTERS.index(row["correct"]),
+                "users": set(),
+            }
+        else:
+            app.bot_data.setdefault(ANSWERS_KEY, {})[row["id"]] = {
+                "chat_id": chat_id,
+                "message_id": sent.message_id,
+                "reveal_at": now + REVEAL_AFTER,
+                "users": set(),
+                "correct": 0,
+                "wrong": 0,
+            }
 
     await db.update_schedule(
         chat_id,
         last_question_id=row["id"],
+        last_subject=subject or sched["last_subject"],
+        cursors=json.dumps(cursors),
         next_run=now + sched["interval_min"] * 60,
     )
+
+
+async def universal_poll_answer(update, context) -> bool:
+    """Score a vote on a scheduled group quiz poll. Returns True if the poll was ours."""
+    answer = update.poll_answer
+    info = context.bot_data.get(POLLS_KEY, {}).get(answer.poll_id)
+    if info is None or not answer.option_ids:
+        return info is not None
+    uid = answer.user.id
+    if uid in info["users"]:
+        return True
+    info["users"].add(uid)
+    correct = answer.option_ids[0] == info["correct"]
+    await db.record_universal_answer(
+        info["chat_id"], uid, answer.user.first_name or "User", correct, _day(time.time()))
+    return True
 
 
 async def _reveal(app: Application, question_id: int, entry: dict) -> None:
@@ -315,6 +380,8 @@ async def _render_schedule(chat_id: int):
     exam = sched["exam"] if sched else None
     interval = sched["interval_min"] if sched else 30
     enabled = bool(sched and sched["enabled"])
+    style = sched["style"] if sched else STYLE_BUTTONS
+    rotate = bool(sched["rotate"]) if sched else True
 
     status = "🟢 Chal raha hai" if enabled else "⚪ Band hai"
     nxt = _ist(sched["next_run"]).strftime("%d %b, %I:%M %p") if enabled else "—"
@@ -323,6 +390,8 @@ async def _render_schedule(chat_id: int):
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🎯 Exam: <b>{h(exam or 'Abhi set nahi')}</b>\n"
         f"⏱ Interval: <b>{interval} min</b>\n"
+        f"🎨 Style: <b>{'Quiz Poll' if style == STYLE_POLL else 'Buttons'}</b>\n"
+        f"🔁 Subject rotate: <b>{'ON' if rotate else 'OFF'}</b>\n"
         f"📡 Status: <b>{status}</b>\n"
         f"🕘 Active: {WINDOW_START}:00 – {WINDOW_END}:00 IST\n"
         f"⏭ Next post: {nxt}"
@@ -347,6 +416,16 @@ async def _render_schedule(chat_id: int):
     ]
     rows.append(interval_buttons[:4])
     rows.append(interval_buttons[4:])
+    rows.append([
+        InlineKeyboardButton(("✅ " if style != STYLE_POLL else "") + "🔘 Buttons",
+                             callback_data=f"sch|style|{chat_id}|{STYLE_BUTTONS}"),
+        InlineKeyboardButton(("✅ " if style == STYLE_POLL else "") + "📊 Quiz Poll",
+                             callback_data=f"sch|style|{chat_id}|{STYLE_POLL}"),
+    ])
+    rows.append([
+        InlineKeyboardButton(("🔁 Subject rotate: ON" if rotate else "➡️ Subject rotate: OFF"),
+                             callback_data=f"sch|rot|{chat_id}|{0 if rotate else 1}"),
+    ])
     rows.append([
         InlineKeyboardButton("⏹ Stop" if enabled else "▶️ Start",
                              callback_data=f"sch|{'off' if enabled else 'on'}|{chat_id}"),
@@ -388,7 +467,17 @@ async def schedule_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.answer("Ye exam ab available nahi hai.", show_alert=True)
             return
         await db.update_schedule(chat_id, exam=exams[idx]["exam"],
-                                 last_question_id=0, set_by=query.from_user.id)
+                                 last_question_id=0, last_subject="", cursors="{}",
+                                 set_by=query.from_user.id)
+
+    elif action == "style":
+        if arg not in (STYLE_BUTTONS, STYLE_POLL):
+            await query.answer("Invalid style.", show_alert=True)
+            return
+        await db.update_schedule(chat_id, style=arg)
+
+    elif action == "rot":
+        await db.update_schedule(chat_id, rotate=1 if arg == "1" else 0)
 
     elif action == "int":
         minutes = int(arg or 0)

@@ -145,8 +145,20 @@ class DatabasePool:
             )
         """)
 
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS quiz_exports (
+                user_id    INTEGER NOT NULL,
+                quiz_code  TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (user_id, quiz_code)
+            )
+        """)
         for stmt in (
             "ALTER TABLE group_schedules ADD COLUMN last_daily_report TEXT",
+            "ALTER TABLE group_schedules ADD COLUMN style TEXT NOT NULL DEFAULT 'buttons'",
+            "ALTER TABLE group_schedules ADD COLUMN rotate INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE group_schedules ADD COLUMN last_subject TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE group_schedules ADD COLUMN cursors TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE group_schedules ADD COLUMN last_weekly_report TEXT",
         ):
             try:
@@ -420,6 +432,49 @@ class DatabasePool:
             row = cursor.fetchone()
         return row
 
+    async def exam_subjects(self, exam: str) -> List[str]:
+        """Distinct subjects (quiz description) of an exam's universal pool."""
+        cursor = self._conn.cursor()
+        cursor.execute("""
+            SELECT DISTINCT q.description AS subject FROM quizzes q
+            WHERE q.is_universal = 1 AND q.is_active = 1
+              AND q.exam = ? COLLATE NOCASE AND TRIM(q.description) <> ''
+            ORDER BY q.description
+        """, (exam,))
+        return [r["subject"] for r in cursor.fetchall()]
+
+    async def next_universal_question_in_subject(self, exam: str, subject: str,
+                                                 after_id: int) -> Optional[sqlite3.Row]:
+        sql = """
+            SELECT qs.*, q.title AS quiz_title, q.topic AS quiz_topic, q.category AS quiz_category,
+                   q.description AS subject
+            FROM questions qs
+            JOIN quizzes q ON q.quiz_code = qs.quiz_code
+            WHERE q.is_universal = 1 AND q.is_active = 1
+              AND q.exam = ? COLLATE NOCASE AND q.description = ?
+              AND qs.id > ?
+            ORDER BY qs.id LIMIT 1
+        """
+        cursor = self._conn.cursor()
+        cursor.execute(sql, (exam, subject, after_id))
+        row = cursor.fetchone()
+        if row is None and after_id > 0:
+            cursor.execute(sql, (exam, subject, 0))
+            row = cursor.fetchone()
+        return row
+
+    async def has_exported(self, user_id: int, quiz_code: str) -> bool:
+        cursor = self._conn.cursor()
+        cursor.execute("SELECT 1 FROM quiz_exports WHERE user_id = ? AND quiz_code = ?",
+                       (user_id, quiz_code))
+        return cursor.fetchone() is not None
+
+    async def mark_exported(self, user_id: int, quiz_code: str) -> None:
+        async with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO quiz_exports (user_id, quiz_code) VALUES (?, ?)",
+                               (user_id, quiz_code))
+            self._conn.commit()
+
     async def get_question(self, question_id: int) -> Optional[sqlite3.Row]:
         cursor = self._conn.cursor()
         cursor.execute("""
@@ -439,7 +494,7 @@ class DatabasePool:
     async def update_schedule(self, chat_id: int, **fields):
         allowed = {"exam", "interval_min", "enabled", "next_run",
                    "last_question_id", "set_by", "last_daily_report",
-                   "last_weekly_report"}
+                   "last_weekly_report", "style", "rotate", "last_subject", "cursors"}
         updates = {k: v for k, v in fields.items() if k in allowed}
         async with self._lock:
             self._conn.execute(

@@ -1369,8 +1369,10 @@ async def prepare_quiz_export(quiz_code: str, user_id: int):
     quiz = await db.get_quiz(quiz_code)
     if not quiz:
         return f"❌ Quiz {h(quiz_code)} nahi mila.", None
-    if quiz["creator_id"] != user_id and user_id != OWNER_ID:
-        return "⛔ Sirf quiz banane wale ya owner export kar sakte hain.", None
+    privileged = user_id == OWNER_ID or user_id in ADMIN_IDS or quiz["creator_id"] == user_id
+    if not privileged and await db.has_exported(user_id, quiz_code):
+        return ("⛔ Is quiz ki export aap pehle hi le chuke hain. "
+                "Normal users ko har quiz ek hi baar export milti hai."), None
     rows = await db.get_quiz_questions(quiz_code)
     if not rows:
         return "❌ Is quiz mein koi question nahi hai.", None
@@ -1380,6 +1382,8 @@ async def prepare_quiz_export(quiz_code: str, user_id: int):
     caption = (f"📄 <b>{h(quiz['title'])}</b>\n"
                f"❓ {len(questions)} questions · {h(quiz_code)}\n"
                "File browser mein kholen aur khud quiz karein.")
+    if not privileged:
+        await db.mark_exported(user_id, quiz_code)
     return None, (page.encode("utf-8"), safe_filename(quiz_code), caption)
 
 
@@ -1902,8 +1906,8 @@ GEN_COUNTS = [10, 20, 30, 50]
 
 
 async def generate_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID:
-        await update.message.reply_text("⛔ Ye command sirf owner ke liye hai.")
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.message.reply_text("⛔ Ye command sirf admins ke liye hai.")
         return ConversationHandler.END
     _prov, _keys, _model = await resolve_ai()
     if not _keys:
@@ -2043,7 +2047,7 @@ async def gen_count(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pool = EX.label(key, level)
     title = pool
     quiz_code = await db.create_quiz(
-        OWNER_ID, EX.category_for(key), title, questions[:count],
+        query.from_user.id, EX.category_for(key), title, questions[:count],
         description=subject, topic=chapter)
     if not quiz_code:
         await query.message.reply_text("❌ Quiz save nahi hua.")

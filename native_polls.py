@@ -17,6 +17,7 @@ from telegram import Update
 from telegram.constants import ParseMode
 from card import poll_question, html_question
 from database import db
+from universal import universal_poll_answer
 from telegram.ext import ContextTypes
 
 log = logging.getLogger("native_polls")
@@ -188,7 +189,10 @@ async def stop_native_game(app, chat_id: int, chat_data: dict) -> bool:
 async def poll_answer_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     answer = update.poll_answer
     info = context.bot_data.get(NATIVE_POLLS, {}).get(answer.poll_id)
-    if info is None or not answer.option_ids:  # unknown poll, or vote retracted
+    if info is None:
+        await universal_poll_answer(update, context)  # scheduled group quiz poll, if any
+        return
+    if not answer.option_ids:  # vote retracted
         return
     uid = answer.user.id
     if uid in info["answered"]:
