@@ -46,8 +46,8 @@ from backup import send_quiz_backup
 
 log = logging.getLogger("quiz_bot")
 import exams as EX
-from ai_gen import generate_chapter_questions, AIError
-from config import ANTHROPIC_API_KEY, AI_MODEL
+from ai_gen import generate_chapter_questions, AIError, PROVIDERS, default_model
+from config import ANTHROPIC_API_KEY, AI_MODEL, GEMINI_API_KEY, GROQ_API_KEY, AI_PROVIDER
 
 def _row_get(row, key: str) -> str:
     """Read an optional column from a sqlite row (old DBs may lack it)."""
@@ -1535,12 +1535,60 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
     keyboard = [
         [InlineKeyboardButton("👤 Change Owner Contact", callback_data="admin_contact")],
         [InlineKeyboardButton("📢 Update Channel Links", callback_data="admin_channels")],
+        [InlineKeyboardButton("🤖 AI Settings", callback_data="admin_ai")],
         [InlineKeyboardButton("💰 Manage User Credits", callback_data="admin_credits")],
         [InlineKeyboardButton("🚫 Ban/Unban User", callback_data="admin_ban")],
         [InlineKeyboardButton("📊 View Admin Config", callback_data="admin_view")],
         [InlineKeyboardButton("🚪 Logout", callback_data="admin_logout")]
     ]
     return InlineKeyboardMarkup(keyboard)
+
+
+
+async def resolve_ai():
+    """Current AI provider, key and model: admin panel (DB) first, .env as fallback."""
+    cfg = await db.get_admin_config()
+    provider = (cfg["ai_provider"] or AI_PROVIDER or "anthropic").lower()
+    if provider not in PROVIDERS:
+        provider = "anthropic"
+    env_keys = {"anthropic": ANTHROPIC_API_KEY, "gemini": GEMINI_API_KEY, "groq": GROQ_API_KEY}
+    key = (cfg[f"ai_key_{provider}"] or env_keys[provider] or "").strip()
+    model = (cfg[f"ai_model_{provider}"] or "").strip()
+    if not model and provider == "anthropic":
+        model = AI_MODEL
+    return provider, key, (model or default_model(provider))
+
+
+def _mask(key: str) -> str:
+    if not key:
+        return "❌ not set"
+    return f"✅ …{key[-4:]}" if len(key) > 4 else "✅ set"
+
+
+async def ai_settings_view(query_or_message, edit: bool = True):
+    cfg = await db.get_admin_config()
+    provider, key, model = await resolve_ai()
+    lines = [f"🤖 <b>AI Settings</b>", f"Active provider: <b>{h(PROVIDERS[provider]['label'])}</b>",
+             f"Model: <code>{h(model)}</code>", ""]
+    for p, meta in PROVIDERS.items():
+        k = (cfg[f"ai_key_{p}"] or {"anthropic": ANTHROPIC_API_KEY, "gemini": GEMINI_API_KEY, "groq": GROQ_API_KEY}[p])
+        lines.append(f"• {h(meta['label'])}: {_mask(k.strip() if k else '')}")
+    lines.append("\nKey ya model badalne ke liye neeche buttons dabayein. Key message bhejne ke baad "
+                 "turant delete kar dein.")
+    kb = [
+        [InlineKeyboardButton(("✅ " if p == provider else "") + f"Use {meta['label']}", callback_data=f"aiuse_{p}")]
+        for p, meta in PROVIDERS.items()
+    ]
+    kb += [[InlineKeyboardButton(f"🔑 Set {meta['label']} key", callback_data=f"aikey_{p}")]
+           for p, meta in PROVIDERS.items()]
+    kb.append([InlineKeyboardButton("🧠 Set model (active provider)", callback_data="aimodel")])
+    kb.append([InlineKeyboardButton("🔙 Back", callback_data="admin_back")])
+    text = "\n".join(lines)
+    markup = InlineKeyboardMarkup(kb)
+    if edit:
+        await query_or_message.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    else:
+        await query_or_message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 
 async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1610,6 +1658,36 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         context.user_data["admin_field"] = field
         return AWAIT_ADMIN_CONFIG_VALUE
 
+    elif action == "admin_ai":
+        await ai_settings_view(query)
+        return AWAIT_ADMIN_ACTION
+
+    elif action.startswith("aiuse_"):
+        prov = action.replace("aiuse_", "", 1)
+        if prov in PROVIDERS:
+            await db.update_admin_config(ai_provider=prov)
+        await ai_settings_view(query)
+        return AWAIT_ADMIN_ACTION
+
+    elif action.startswith("aikey_"):
+        prov = action.replace("aikey_", "", 1)
+        if prov not in PROVIDERS:
+            return AWAIT_ADMIN_ACTION
+        await query.edit_message_text(
+            f"🔑 {PROVIDERS[prov]['label']} ki API key bhejein.\n"
+            "Bhejne ke baad message turant delete kar dein.")
+        context.user_data["admin_field"] = f"ai_key_{prov}"
+        return AWAIT_ADMIN_CONFIG_VALUE
+
+    elif action == "aimodel":
+        prov, _, _ = await resolve_ai()
+        await query.edit_message_text(
+            f"🧠 {PROVIDERS[prov]['label']} ka model name bhejein.\n"
+            f"Default: <code>{PROVIDERS[prov]['default_model']}</code>",
+            parse_mode=ParseMode.HTML)
+        context.user_data["admin_field"] = f"ai_model_{prov}"
+        return AWAIT_ADMIN_CONFIG_VALUE
+
     elif action == "admin_back":
         await query.edit_message_text(
             "✅ Admin Panel:",
@@ -1647,6 +1725,17 @@ async def admin_config_value(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     value = update.message.text.strip()
     await db.update_admin_config(**{field: value})
+
+    if field.startswith("ai_key_"):
+        try:
+            await update.message.delete()
+        except Exception:
+            pass
+        context.user_data.pop("admin_field", None)
+        await update.message.reply_text(
+            f"✅ Key save ho gayi: {_mask(value)}\n\nAdmin panel:",
+            reply_markup=admin_main_keyboard())
+        return AWAIT_ADMIN_ACTION
 
     config = await db.get_admin_config()
     await update.message.reply_text(
@@ -1786,10 +1875,11 @@ async def generate_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Ye command sirf owner ke liye hai.")
         return ConversationHandler.END
-    if not ANTHROPIC_API_KEY:
+    _prov, _key, _model = await resolve_ai()
+    if not _key:
         await update.message.reply_text(
-            "⚠️ AI key set nahi hai. Server ke .env mein <code>ANTHROPIC_API_KEY</code> daal kar "
-            "service restart karein. Tab tak quiz manual paste se banayein.",
+            f"⚠️ {PROVIDERS[_prov]['label']} ki key set nahi hai. Admin panel > AI Settings mein daalein "
+            "ya server .env mein key daal kar restart karein.",
             parse_mode=ParseMode.HTML)
         return ConversationHandler.END
     context.user_data.clear()
@@ -1889,8 +1979,9 @@ async def gen_count(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.edit_message_text(f"⏳ {count} questions bana raha hoon… ({h(chapter)})", parse_mode=ParseMode.HTML)
 
     try:
+        _prov, _key, _model = await resolve_ai()
         raw = await generate_chapter_questions(exam_name, level, subject, chapter, count,
-                                               ANTHROPIC_API_KEY, AI_MODEL)
+                                               _prov, _key, _model)
     except AIError as e:
         await query.message.reply_text(f"❌ {h(str(e))}", parse_mode=ParseMode.HTML)
         ud.clear()

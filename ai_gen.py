@@ -1,18 +1,29 @@
 """
-Chapter-wise question generation through the owner's own AI API key (Anthropic Messages API).
+Chapter-wise question generation through the owner's own AI API key.
 
-The model is asked for the same numbered format the bot already parses, so the output goes
-through parse_quiz_from_text() like any pasted quiz.
+Supported providers: anthropic, gemini, groq. The key, provider and model are read from the
+admin panel (stored in the DB) with the .env values as fallback. All providers are asked for
+the same numbered format the bot already parses, so the output goes through
+parse_quiz_from_text() like any pasted quiz.
 """
-from typing import Awaitable, Callable, Dict, List, Optional
+from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 
-API_URL = "https://api.anthropic.com/v1/messages"
-API_VERSION = "2023-06-01"
 MAX_COUNT = 50
+MAX_TOKENS = 8000
+
+PROVIDERS = {
+    "anthropic": {"label": "Anthropic (Claude)", "default_model": "claude-haiku-5-5"},
+    "gemini": {"label": "Google Gemini", "default_model": "gemini-2.5-flash"},
+    "groq": {"label": "Groq", "default_model": "llama-3.3-70b-versatile"},
+}
 
 
 class AIError(Exception):
     """User-readable failure (bad key, network, empty reply)."""
+
+
+def default_model(provider: str) -> str:
+    return PROVIDERS.get(provider, PROVIDERS["anthropic"])["default_model"]
 
 
 def build_chapter_prompt(exam: str, level: str, subject: str, chapter: str, count: int) -> str:
@@ -34,12 +45,46 @@ def build_chapter_prompt(exam: str, level: str, subject: str, chapter: str, coun
     )
 
 
-async def _default_post(payload: Dict, api_key: str, timeout: float = 180.0) -> Dict:
+def build_request(provider: str, model: str, prompt: str, api_key: str) -> Tuple[str, Dict, Dict]:
+    """Return (url, headers, body) for the provider's chat endpoint."""
+    if provider == "anthropic":
+        return ("https://api.anthropic.com/v1/messages",
+                {"x-api-key": api_key, "anthropic-version": "2023-06-01",
+                 "content-type": "application/json"},
+                {"model": model, "max_tokens": MAX_TOKENS,
+                 "messages": [{"role": "user", "content": prompt}]})
+    if provider == "gemini":
+        return (f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                {"x-goog-api-key": api_key, "content-type": "application/json"},
+                {"contents": [{"parts": [{"text": prompt}]}],
+                 "generationConfig": {"maxOutputTokens": MAX_TOKENS}})
+    if provider == "groq":
+        return ("https://api.groq.com/openai/v1/chat/completions",
+                {"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
+                {"model": model, "max_tokens": MAX_TOKENS,
+                 "messages": [{"role": "user", "content": prompt}]})
+    raise AIError(f"Unknown AI provider: {provider}")
+
+
+def parse_reply(provider: str, data: Dict) -> str:
+    try:
+        if provider == "anthropic":
+            return "".join(b.get("text", "") for b in data.get("content", [])
+                           if b.get("type") == "text").strip()
+        if provider == "gemini":
+            parts = data["candidates"][0]["content"]["parts"]
+            return "".join(p.get("text", "") for p in parts).strip()
+        if provider == "groq":
+            return (data["choices"][0]["message"]["content"] or "").strip()
+    except (KeyError, IndexError, TypeError):
+        pass
+    return ""
+
+
+async def _default_post(url: str, headers: Dict, body: Dict, timeout: float = 180.0) -> Dict:
     import httpx  # installed with python-telegram-bot
-    headers = {"x-api-key": api_key, "anthropic-version": API_VERSION,
-               "content-type": "application/json"}
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(API_URL, json=payload, headers=headers)
+        resp = await client.post(url, json=body, headers=headers)
     if resp.status_code != 200:
         raise AIError(f"API error {resp.status_code}: {resp.text[:200]}")
     return resp.json()
@@ -47,22 +92,19 @@ async def _default_post(payload: Dict, api_key: str, timeout: float = 180.0) -> 
 
 async def generate_chapter_questions(
     exam: str, level: str, subject: str, chapter: str, count: int,
-    api_key: str, model: str,
-    post: Optional[Callable[[Dict, str], Awaitable[Dict]]] = None,
+    provider: str, api_key: str, model: str = "",
+    post: Optional[Callable[[str, Dict, Dict], Awaitable[Dict]]] = None,
 ) -> str:
-    """Return the raw numbered-format text from the model."""
+    """Return the raw numbered-format text from the chosen provider."""
+    label = PROVIDERS.get(provider, {}).get("label", provider)
     if not api_key:
-        raise AIError("ANTHROPIC_API_KEY set nahi hai. .env mein daal kar service restart karein.")
+        raise AIError(f"{label} ki key set nahi hai. Admin panel > AI Settings mein daalein.")
     count = max(1, min(count, MAX_COUNT))
-    payload = {
-        "model": model,
-        "max_tokens": 8000,
-        "messages": [{"role": "user",
-                      "content": build_chapter_prompt(exam, level, subject, chapter, count)}],
-    }
-    data = await (post or _default_post)(payload, api_key)
-    text = "".join(block.get("text", "") for block in data.get("content", [])
-                   if block.get("type") == "text").strip()
+    model = model or default_model(provider)
+    prompt = build_chapter_prompt(exam, level, subject, chapter, count)
+    url, headers, body = build_request(provider, model, prompt, api_key)
+    data = await (post or _default_post)(url, headers, body)
+    text = parse_reply(provider, data)
     if not text:
-        raise AIError("AI ne khaali reply diya. Dobara try karein.")
+        raise AIError("AI ne khaali reply diya. Dobara try karein ya model badlein.")
     return text

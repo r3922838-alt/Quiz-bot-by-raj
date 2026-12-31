@@ -32,6 +32,9 @@ CATEGORIES = ["Science", "Arts", "Commerce", "General"]
 # ─── AI QUESTION GENERATION (optional, owner only) ────────────────
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 AI_MODEL = os.getenv("AI_MODEL", "claude-haiku-5-5").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+AI_PROVIDER = os.getenv("AI_PROVIDER", "anthropic").strip().lower()
 
 # ─── CREDITS / MONETIZATION ────────────────────────────────────────
 FREE_TRIAL_CREDITS = 20
