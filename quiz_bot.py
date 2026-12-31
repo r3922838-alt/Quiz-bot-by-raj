@@ -42,7 +42,7 @@ from native_polls import (
 )
 from export_html import build_quiz_html, safe_filename
 from card import html_question
-from backup import send_quiz_backup
+from backup import send_quiz_backup, get_backup_channel, is_valid_channel
 
 log = logging.getLogger("quiz_bot")
 import exams as EX
@@ -1536,6 +1536,7 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("👤 Change Owner Contact", callback_data="admin_contact")],
         [InlineKeyboardButton("📢 Update Channel Links", callback_data="admin_channels")],
         [InlineKeyboardButton("🤖 AI Settings", callback_data="admin_ai")],
+        [InlineKeyboardButton("💾 Backup Channel", callback_data="admin_backup")],
         [InlineKeyboardButton("💰 Manage User Credits", callback_data="admin_credits")],
         [InlineKeyboardButton("🚫 Ban/Unban User", callback_data="admin_ban")],
         [InlineKeyboardButton("📊 View Admin Config", callback_data="admin_view")],
@@ -1658,6 +1659,18 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         context.user_data["admin_field"] = field
         return AWAIT_ADMIN_CONFIG_VALUE
 
+    elif action == "admin_backup":
+        current = await get_backup_channel()
+        await query.edit_message_text(
+            "💾 <b>Backup Channel</b>\n"
+            f"Abhi: <code>{h(current or 'not set')}</code>\n\n"
+            "Channel ka ID bhejein (<code>-100...</code>) ya username (<code>@name</code>).\n"
+            "Band karne ke liye <code>off</code> bhejein.\n\n"
+            "Bot ko us channel mein admin banana zaroori hai.",
+            parse_mode=ParseMode.HTML)
+        context.user_data["admin_field"] = "backup_channel"
+        return AWAIT_ADMIN_CONFIG_VALUE
+
     elif action == "admin_ai":
         await ai_settings_view(query)
         return AWAIT_ADMIN_ACTION
@@ -1724,6 +1737,11 @@ async def admin_config_value(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return ConversationHandler.END
 
     value = update.message.text.strip()
+    if field == "backup_channel" and value.lower() != "off" and not is_valid_channel(value):
+        await update.message.reply_text(
+            "❌ Ye valid channel nahin lagta. ID <code>-100...</code> ya <code>@username</code> bhejein, "
+            "ya <code>off</code>.", parse_mode=ParseMode.HTML)
+        return AWAIT_ADMIN_CONFIG_VALUE
     await db.update_admin_config(**{field: value})
 
     if field.startswith("ai_key_"):

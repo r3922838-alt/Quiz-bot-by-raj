@@ -8,6 +8,7 @@ long-term copy of the quiz data.
 """
 import io
 import json
+import re
 import logging
 from typing import Optional, Tuple, List, Dict
 
@@ -15,6 +16,19 @@ from config import BACKUP_CHANNEL_ID
 from database import db
 
 log = logging.getLogger("quiz_bot.backup")
+
+
+async def get_backup_channel() -> str:
+    """Admin panel value first, then the BACKUP_CHANNEL_ID env. 'off' disables backup."""
+    cfg = await db.get_admin_config()
+    value = (cfg["backup_channel"] or "").strip() if cfg else ""
+    if value.lower() == "off":
+        return ""
+    return value or BACKUP_CHANNEL_ID
+
+
+def is_valid_channel(value: str) -> bool:
+    return bool(re.fullmatch(r"-100\d{6,}|@[A-Za-z][A-Za-z0-9_]{3,}", value.strip()))
 
 
 def build_payload(quiz_code: str, title: str, description: str, topic: str,
@@ -65,18 +79,19 @@ async def send_quiz_backup(bot, quiz_code: str, title: str, description: str,
                            topic: str, category: str, questions: List[Dict]) -> Optional[str]:
     """Post the quiz JSON to the backup channel and save the ref in the DB.
     Returns the ref, or None if backup is off or failed. Never raises."""
-    if not BACKUP_CHANNEL_ID or bot is None:
+    channel_id = await get_backup_channel()
+    if not channel_id or bot is None:
         return None
     try:
         data = build_payload(quiz_code, title, description, topic, category, questions)
         bio = io.BytesIO(data)
         bio.name = f"{quiz_code}.json"
         msg = await bot.send_document(
-            chat_id=BACKUP_CHANNEL_ID,
+            chat_id=channel_id,
             document=bio,
             caption=f"{quiz_code} · {title}"[:1000],
         )
-        ref = make_ref(BACKUP_CHANNEL_ID, msg.message_id)
+        ref = make_ref(channel_id, msg.message_id)
         await db.set_backup_ref(quiz_code, ref)
         return ref
     except Exception:

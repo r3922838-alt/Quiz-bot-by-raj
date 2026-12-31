@@ -118,6 +118,7 @@ class DatabasePool:
             "ALTER TABLE quizzes ADD COLUMN description TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE quizzes ADD COLUMN is_universal INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE quizzes ADD COLUMN backup_ref TEXT",
+            "ALTER TABLE admin_config ADD COLUMN backup_channel TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE admin_config ADD COLUMN ai_provider TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE admin_config ADD COLUMN ai_key_anthropic TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE admin_config ADD COLUMN ai_key_gemini TEXT NOT NULL DEFAULT ''",
@@ -367,7 +368,7 @@ class DatabasePool:
         allowed = {"owner_contact", "channel_plans", "channel_updates",
                    "channel_support", "force_sub_channel",
                    "ai_provider", "ai_key_anthropic", "ai_key_gemini", "ai_key_groq",
-                   "ai_model_anthropic", "ai_model_gemini", "ai_model_groq"}
+                   "ai_model_anthropic", "ai_model_gemini", "ai_model_groq", "backup_channel"}
         updates = {k: v for k, v in kwargs.items() if k in allowed}
         if not updates:
             return
